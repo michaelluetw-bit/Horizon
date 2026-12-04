@@ -144,7 +144,7 @@ jobs:
           if [ -n "$HORIZON_WEBHOOK_URL_SECRET" ]; then
             export HORIZON_WEBHOOK_URL="$HORIZON_WEBHOOK_URL_SECRET"
           fi
-          uv run horizon --hours 24 --target-date "$TARGET_DATE"
+          uv run horizon --target-date "$TARGET_DATE" --coverage-ref origin/main
 
       - name: Validate four canonical outputs
         if: steps.preflight.outputs.decision == 'READY'

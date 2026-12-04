@@ -67,7 +67,9 @@ class RSSScraper(BaseScraper):
         super().__init__({"sources": sources}, http_client)
         self._extractors = extractors
 
-    async def fetch(self, since: datetime) -> FetchResult:
+    async def fetch(
+        self, since: datetime, *, since_by_feed: Optional[dict[str, datetime]] = None,
+    ) -> FetchResult:
         """Fetch RSS feed items.
 
         Args:
@@ -77,6 +79,7 @@ class RSSScraper(BaseScraper):
             FetchResult: Items and per-feed failures
         """
         result = FetchResult()
+        feed_windows = since_by_feed or {}
         sources = [source for source in self.config["sources"] if source.enabled]
         slots = asyncio.Semaphore(MAX_CONCURRENT_FEEDS)
         host_locks = {source.url.host: asyncio.Lock() for source in sources}
@@ -86,7 +89,7 @@ class RSSScraper(BaseScraper):
             # from one host cannot prevent other hosts from making progress.
             async with host_locks[source.url.host], slots:
                 try:
-                    return await self._fetch_feed(source, since)
+                    return await self._fetch_feed(source, feed_windows.get(source.name, since))
                 except Exception as exc:
                     failure = FetchResult()
                     failure.fail(source.name, exc)

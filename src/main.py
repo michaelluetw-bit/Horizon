@@ -54,6 +54,7 @@ def main():
     parser = argparse.ArgumentParser(description="Horizon - AI-Driven Information Aggregation System")
     parser.add_argument("--hours", type=_hours_argument, help="Force fetch from last N hours")
     parser.add_argument("--target-date", help="Verified YYYY-MM-DD date for generated daily artifacts")
+    parser.add_argument("--coverage-ref", help="Resume canonical cloud collection from this Git ref")
     add_data_dir_arguments(parser)
     add_log_level_argument(parser)
     args = parser.parse_args()
@@ -122,6 +123,15 @@ def main():
             sys.exit(2)
 
         orchestrator = HorizonOrchestrator(config, storage, console=console)
+        if args.coverage_ref:
+            if not args.target_date:
+                parser.error("--coverage-ref requires --target-date")
+            from .automation.collection_coverage import CollectionCoverage
+            from .orchestrator import resolve_publication_date
+
+            orchestrator.coverage = CollectionCoverage.from_main(
+                Path.cwd(), resolve_publication_date(args.target_date), args.coverage_ref,
+            )
         asyncio.run(orchestrator.run(force_hours=window, target_date=args.target_date))
 
     except KeyboardInterrupt:

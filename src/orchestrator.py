@@ -1,6 +1,8 @@
 """Main orchestrator coordinating the entire workflow."""
 
 import asyncio
+import json
+import os
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -11,6 +13,7 @@ from urllib.parse import unquote_plus, urlsplit
 import httpx
 from rich.console import Console
 
+from .automation.collection_coverage import CollectionCoverage, identity_hash
 from .console_icons import get_icons
 from .models import Config, ContentItem
 from .storage.manager import StorageManager, safe_output_path
@@ -203,6 +206,8 @@ def resolve_publication_date(target_date: Optional[str]) -> str:
 class HorizonOrchestrator:
     """Orchestrates the complete workflow for content aggregation and analysis."""
 
+    coverage: CollectionCoverage | None = None
+
     icons = get_icons()
 
     def __init__(
@@ -289,10 +294,16 @@ class HorizonOrchestrator:
         try:
             # 1. Determine time window
             since = self._determine_time_window(force_hours)
-            self.console.print(
-                f"{self.icons['date']} Fetching content since: "
-                f"{since.strftime('%Y-%m-%d %H:%M:%S')}\n"
-            )
+            if self.coverage is None:
+                self.console.print(
+                    f"{self.icons['date']} Fetching content since: "
+                    f"{since.strftime('%Y-%m-%d %H:%M:%S')}\n"
+                )
+            else:
+                self.console.print(
+                    f"{self.icons['date']} Resuming per-source collection to "
+                    f"{self.coverage.until.isoformat()} (UTC exclusive)\n"
+                )
 
             # 2. Fetch content from all sources
             all_items = await self.fetch_all_sources(since)
@@ -300,10 +311,16 @@ class HorizonOrchestrator:
                 f"{self.icons['fetched']} Fetched {len(all_items)} items from all sources\n"
             )
 
+            if self.coverage is not None:
+                bounded_count = len(all_items)
+                all_items = [
+                    item for item in all_items
+                    if not self._coverage_keys(item) & self.coverage.recent.keys()
+                ]
+                self._report_collection_coverage(bounded_count, len(all_items))
             if self.last_fetch_report and self.last_fetch_report.all_failed:
                 raise RuntimeError(self.last_fetch_report.failure_message())
-
-            if not all_items:
+            if self.coverage is None and not all_items:
                 self.console.print("[yellow]No new content found. Exiting.[/yellow]")
                 return
 
@@ -317,7 +334,7 @@ class HorizonOrchestrator:
                 )
 
             # 4. Analyze with AI
-            analyzed_items = await self.analyze_items(merged_items)
+            analyzed_items = await self.analyze_items(merged_items) if merged_items else []
             self.console.print(
                 f"{self.icons['ai']} Analyzed {len(analyzed_items)} items with AI\n"
             )
@@ -347,6 +364,16 @@ class HorizonOrchestrator:
 
             # 7. Generate and save daily summaries for each configured language
             today = publication_date
+            receipt = ""
+            if self.coverage is not None:
+                # Persist same receipt with the canonical edition only. An unmerged,
+                # failed or partially generated publication cannot advance main.
+                languages = set(self.config.ai.languages)
+                for item in important_items:
+                    if item.processing and languages.intersection(item.processing.artifacts):
+                        for key in self._coverage_keys(item):
+                            self.coverage.recent[key] = self.coverage.until
+                receipt = self.coverage.receipt()
             for lang in self.config.ai.languages:
                 language_items = [
                     item for item in important_items
@@ -359,7 +386,8 @@ class HorizonOrchestrator:
                 summary = await summarizer.generate_summary(language_items, today, len(all_items), language=lang)
 
                 # Save to data/summaries/
-                summary_path = self.storage.save_daily_summary(today, summary, language=lang)
+                stored = summary.rstrip() + receipt if receipt and lang == "zh" else summary
+                summary_path = self.storage.save_daily_summary(today, stored, language=lang)
                 self.console.print(
                     f"{self.icons['save']} Saved {lang.upper()} summary to: {summary_path}\n"
                 )
@@ -463,6 +491,32 @@ class HorizonOrchestrator:
 
             raise
 
+    @staticmethod
+    def _coverage_keys(item: ContentItem) -> set[str]:
+        return {
+            identity_hash(["id", item.id]),
+            identity_hash(["url", _deduplication_url_key(str(item.url))]),
+        }
+
+    def _report_collection_coverage(self, fetched: int, eligible: int) -> None:
+        if self.coverage is None:
+            return
+        detail = {
+            "edition": self.coverage.edition,
+            "status": self.last_fetch_report.status if self.last_fetch_report else "not_attempted",
+            "sources": self.coverage.source_windows,
+            "within_window": fetched,
+            "historical_duplicates": fetched - eligible,
+            "eligible": eligible,
+        }
+        self.console.print("HORIZON_COLLECTION_COVERAGE " + json.dumps(detail), markup=False, soft_wrap=True)
+        if summary := os.getenv("GITHUB_STEP_SUMMARY"):
+            with Path(summary).open("a", encoding="utf-8") as f:
+                f.write("\n## Collection coverage (separate from publication)\n\n")
+                f.write(f"- Within collection window: {fetched}; eligible after cross-edition dedupe: {eligible}.\n")
+                f.write("- A successful fetch is not proof of exhaustive upstream history.\n")
+                f.write("\n```json\n" + json.dumps(detail, indent=2) + "\n```\n")
+
     def _determine_time_window(self, force_hours: Optional[int] = None) -> datetime:
         hours = force_hours if force_hours is not None else self.config.collection.time_window_hours
         return datetime.now(timezone.utc) - timedelta(hours=hours)
@@ -500,7 +554,14 @@ class HorizonOrchestrator:
                     client,
                     ExtractorRegistry(self.config.extractors),
                 )
-                tasks.append(self._fetch_with_progress("RSS Feeds", rss_scraper, since))
+                if self.coverage is not None:
+                    feeds = [feed.name for feed in self.config.sources.rss if feed.enabled]
+                    if len(set(feeds)) != len(feeds):
+                        raise ValueError("Canonical Horizon RSS feed names must be unique")
+                    if feeds:
+                        tasks.append(self._fetch_with_progress("RSS Feeds", rss_scraper, since, feeds))
+                else:
+                    tasks.append(self._fetch_with_progress("RSS Feeds", rss_scraper, since))
 
             # Reddit
             if self.config.sources.reddit.enabled:
@@ -554,7 +615,7 @@ class HorizonOrchestrator:
             return all_items
 
     async def _fetch_with_progress(
-        self, name: str, scraper: BaseScraper, since: datetime
+        self, name: str, scraper: BaseScraper, since: datetime, rss_feeds: list[str] | None = None,
     ) -> SourceFetchOutcome:
         """Fetch from a scraper with progress indication.
 
@@ -568,8 +629,17 @@ class HorizonOrchestrator:
         """
         self.console.print(f"{self.icons['fetch']} Fetching from {name}...")
         try:
-            result = await scraper.fetch(since)
+            if self.coverage is not None and rss_feeds is not None:
+                result = await scraper.fetch(
+                    since, since_by_feed={feed: self.coverage.since(f"RSS/{feed}") for feed in rss_feeds},
+                )
+            else:
+                lower = self.coverage.since(name) if self.coverage is not None else since
+                result = await scraper.fetch(lower)
         except Exception as exc:
+            if self.coverage is not None:
+                for source in [f"RSS/{feed}" for feed in rss_feeds] if rss_feeds is not None else [name]:
+                    self.coverage.observe(source, "failure")
             error = f"{type(exc).__name__}: {exc}"
             self.console.print(f"[red]   Failed to fetch {name}: {error}[/red]")
             return SourceFetchOutcome(
@@ -579,6 +649,31 @@ class HorizonOrchestrator:
             )
 
         items = result.items
+        if self.coverage is not None:
+            # Enforce the same half-open window at the aggregate boundary. Some
+            # adapters can return older or current items regardless of the limit.
+            def in_window(item: ContentItem) -> bool:
+                feed = item.metadata.get("feed_name")
+                if rss_feeds is not None and feed not in rss_feeds:
+                    return False
+                key = name if rss_feeds is None else f"RSS/{feed}"
+                stamp = item.published_at
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                return self.coverage.since(key) <= stamp < self.coverage.until
+
+            items = [item for item in items if in_window(item)]
+            if rss_feeds is None:
+                self.coverage.observe(name, "empty" if result.status == "success" and not items else result.status)
+            else:
+                unknown_failure = bool(result.failures.keys() - set(rss_feeds))
+                feeds_with_items = {item.metadata.get("feed_name") for item in items}
+                for feed in rss_feeds:
+                    status = (
+                        "failure" if result.status == "failure" or unknown_failure or feed in result.failures
+                        else "success" if feed in feeds_with_items else "empty"
+                    )
+                    self.coverage.observe(f"RSS/{feed}", status)
         self.console.print(f"   Found {len(items)} items from {name}")
         for source, error in result.failures.items():
             self.console.print(f"[yellow]   {name}/{source}: {error}[/yellow]")
