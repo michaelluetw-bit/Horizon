@@ -340,8 +340,8 @@ def test_only_horizon_daily_can_run_horizon_on_a_schedule() -> None:
     assert "cron: '0 0 * * *'" not in canonical
     assert "TZ: Asia/Taipei" in canonical
     assert "group: horizon-daily" in canonical
-    assert "uv run horizon --hours 24" in canonical
-    assert 'uv run horizon --hours 24 --target-date "$TARGET_DATE"' in canonical
+    assert 'uv run horizon --target-date "$TARGET_DATE" --coverage-ref origin/main' in canonical
+    assert "uv run horizon --hours 24" not in canonical
     assert "cp data/config.github.json data/config.json" in canonical
     assert "workflow_dispatch:" in deployment
     assert "schedule:" not in deployment
