@@ -15,7 +15,7 @@ from rich.console import Console
 
 from .automation.collection_coverage import CollectionCoverage, identity_hash
 from .console_icons import get_icons
-from .models import Config, ContentItem
+from .models import Config, ContentItem, SourceType
 from .storage.manager import StorageManager, safe_output_path
 from .services.email import EmailManager
 from .services.webhook import WebhookNotifier
@@ -324,7 +324,7 @@ class HorizonOrchestrator:
                 self.console.print("[yellow]No new content found. Exiting.[/yellow]")
                 return
 
-            # 3. Merge cross-source duplicates (same URL from different sources)
+            # 3. Merge cross-source duplicates by URL or GitHub event identity
             merged_items = self.merge_cross_source_duplicates(all_items)
             if len(merged_items) < len(all_items):
                 self.console.print(
@@ -492,11 +492,16 @@ class HorizonOrchestrator:
             raise
 
     @staticmethod
+    def _is_github_event(item: ContentItem) -> bool:
+        return item.source_type == SourceType.GITHUB and item.id.startswith("github:event:")
+
+    @staticmethod
     def _coverage_keys(item: ContentItem) -> set[str]:
-        return {
-            identity_hash(["id", item.id]),
-            identity_hash(["url", _deduplication_url_key(str(item.url))]),
-        }
+        keys = {identity_hash(["id", item.id])}
+        # User activity can link several distinct events to one repository.
+        if not HorizonOrchestrator._is_github_event(item):
+            keys.add(identity_hash(["url", _deduplication_url_key(str(item.url))]))
+        return keys
 
     def _report_collection_coverage(self, fetched: int, eligible: int) -> None:
         if self.coverage is None:
@@ -730,7 +735,7 @@ class HorizonOrchestrator:
         return item.author or "unknown"
 
     def merge_cross_source_duplicates(self, items: List[ContentItem]) -> List[ContentItem]:
-        """Merge items that point to the same URL from different sources.
+        """Merge items sharing a URL, or a native ID for GitHub events.
 
         This is a stable stage helper for integrations such as MCP.
 
@@ -742,8 +747,7 @@ class HorizonOrchestrator:
         Returns:
             List[ContentItem]: Deduplicated items
         """
-        # Group by normalized URL
-        url_groups: Dict[tuple[object, ...], List[ContentItem]] = {}
+        groups: Dict[tuple[object, ...], List[ContentItem]] = {}
         for item in items:
             if isinstance(item.profile, list):
                 requested_profile: object = tuple(
@@ -751,11 +755,14 @@ class HorizonOrchestrator:
                 )
             else:
                 requested_profile = (item.profile or "auto").strip() or "auto"
-            key = (*_deduplication_url_key(str(item.url)), requested_profile)
-            url_groups.setdefault(key, []).append(item)
+            identity = (
+                ("event", item.id) if self._is_github_event(item)
+                else ("url", _deduplication_url_key(str(item.url)))
+            )
+            groups.setdefault((*identity, requested_profile), []).append(item)
 
         merged = []
-        for group in url_groups.values():
+        for group in groups.values():
             group_copies = [item.model_copy(deep=True) for item in group]
             if len(group) == 1:
                 merged.append(group_copies[0])

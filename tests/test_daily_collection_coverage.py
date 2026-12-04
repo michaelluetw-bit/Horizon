@@ -13,11 +13,12 @@ from src.ai.enricher import EnrichmentBatchResult
 from src.automation.collection_coverage import CollectionCoverage
 from src.automation.horizon_daily_gate import COMPLETE, inspect_canonical_set
 from src.models import (
-    AIConfig, Config, ContentArtifact, ContentItem, HackerNewsConfig, OSSInsightConfig,
+    AIConfig, Config, ContentArtifact, ContentItem, GitHubSourceConfig, HackerNewsConfig, OSSInsightConfig,
     RedditConfig, RSSSourceConfig, SourcesConfig, SourceType, TelegramConfig,
 )
 from src.orchestrator import HorizonOrchestrator
 from src.scrapers.base import FetchResult
+from src.scrapers.github import GitHubScraper
 from src.scrapers.ossinsight import OSSInsightScraper
 from src.scrapers.rss import RSSScraper
 from src.storage.manager import StorageManager
@@ -231,3 +232,61 @@ def test_oss_insight_snapshot_is_eligible_despite_collection_timestamp(tmp_path,
     assert o.coverage.frontiers["OSS Insight"] == SECOND
     assert o.coverage.source_windows["OSS Insight"]["status"] == "success"
     assert o.coverage.source_windows["OSS Insight"]["mode"] == "snapshot"
+
+
+def test_github_same_repo_distinct_events_survive_across_and_within_editions(tmp_path, monkeypatch):
+    git(tmp_path, "init", "-b", "main")
+    commit(tmp_path)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    config = Config(sources=SourcesConfig(), ai=AIConfig(
+        provider="openai", model="test", api_key_env="TEST_API_KEY", languages=["zh", "en"],
+    ))
+    source = GitHubSourceConfig(type="user_events", username="example", profile="tech-news")
+    scraper = GitHubScraper([source], None)
+
+    def event(event_id, kind, stamp):
+        item = scraper._parse_event({
+            "id": event_id, "type": kind, "created_at": stamp.isoformat(),
+            "repo": {"name": "example/repo"}, "payload": {},
+        }, source)
+        assert item is not None
+        return item.model_copy(update={"processing": article(event_id, stamp).processing})
+
+    created = event("1", "CreateEvent", FIRST - timedelta(minutes=2))
+    pushed = event("2", "PushEvent", SECOND - timedelta(minutes=3))
+    pushed_again = event("3", "PushEvent", SECOND - timedelta(minutes=1))
+    assert created.url == pushed.url == pushed_again.url
+    analyzed = []
+
+    for edition, cutoff, items in [
+        ("2026-12-03", FIRST, [created]),
+        ("2026-12-04", SECOND, [created, pushed, pushed_again, pushed]),
+    ]:
+        o = HorizonOrchestrator(
+            config, StorageManager(data_dir=str(tmp_path / "data")), console=Console(file=StringIO()),
+        )
+        o.coverage = CollectionCoverage.from_main(tmp_path, edition, "main", now=cutoff)
+
+        async def fetch(since):
+            o.coverage.observe("GitHub", "success")
+            return items
+
+        async def analyze(items):
+            analyzed.append([item.id for item in items])
+            return items
+
+        async def select(items):
+            return SimpleNamespace(items=items)
+
+        async def enrich(items):
+            return EnrichmentBatchResult(succeeded_ids=[item.id for item in items])
+
+        monkeypatch.setattr(o, "fetch_all_sources", fetch)
+        monkeypatch.setattr(o, "analyze_items", analyze)
+        monkeypatch.setattr(o, "select_digest_items", select)
+        monkeypatch.setattr(o, "enrich_items", enrich)
+        asyncio.run(o.run(target_date=edition))
+        assert inspect_canonical_set(tmp_path, edition).status == COMPLETE
+        commit(tmp_path)
+
+    assert analyzed == [[created.id], [pushed.id, pushed_again.id]]
