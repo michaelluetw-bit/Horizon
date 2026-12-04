@@ -16,6 +16,8 @@ class FetchResult:
     items: List[ContentItem] = field(default_factory=list)
     failures: dict[str, str] = field(default_factory=dict)
     successful: int = 0
+    # Optional structured ownership when diagnostic labels can identify individual records.
+    failed_groups: set[str] | None = None
 
     @property
     def status(self) -> Literal["success", "empty", "partial_failure", "failure"]:

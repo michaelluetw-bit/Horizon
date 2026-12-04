@@ -5,15 +5,21 @@ from pathlib import Path
 import subprocess
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from rich.console import Console
 
 from src.ai.enricher import EnrichmentBatchResult
 from src.automation.collection_coverage import CollectionCoverage
 from src.automation.horizon_daily_gate import COMPLETE, inspect_canonical_set
-from src.models import AIConfig, Config, ContentArtifact, ContentItem, SourcesConfig, SourceType
+from src.models import (
+    AIConfig, Config, ContentArtifact, ContentItem, HackerNewsConfig, OSSInsightConfig,
+    RedditConfig, RSSSourceConfig, SourcesConfig, SourceType, TelegramConfig,
+)
 from src.orchestrator import HorizonOrchestrator
 from src.scrapers.base import FetchResult
+from src.scrapers.ossinsight import OSSInsightScraper
+from src.scrapers.rss import RSSScraper
 from src.storage.manager import StorageManager
 
 FIRST = datetime(2026, 12, 2, 16, 6, 11, tzinfo=timezone.utc)
@@ -150,3 +156,78 @@ def test_successful_empty_run_advances_coverage_without_model(tmp_path, monkeypa
     asyncio.run(o.run(target_date="2026-12-04"))
     assert o.coverage.frontiers["RSS"] == SECOND
     assert inspect_canonical_set(tmp_path, "2026-12-04").status == COMPLETE
+
+
+def test_rss_entry_failure_only_holds_its_own_checkpoint(tmp_path):
+    sources = [
+        RSSSourceConfig(name=name, url=f"https://feeds.example.test/{path}")
+        for name, path in [("Author / Blog", "broken"), ("working", "working"), ("empty", "empty")]
+    ]
+
+    def rss_item(title, link):
+        return (
+            f"<item><title>{title}</title><link>{link}</link>"
+            f"<guid>{title}</guid><pubDate>Thu, 03 Dec 2026 20:00:00 GMT</pubDate></item>"
+        )
+
+    def response(request):
+        path = request.url.path.lstrip("/")
+        items = {
+            "broken": rss_item("good", "https://example.test/good") + rss_item("bad", "javascript:bad"),
+            "working": rss_item("other", "https://example.test/other"),
+            "empty": "",
+        }
+        return httpx.Response(
+            200, headers={"Content-Type": "application/rss+xml"},
+            text=f'<rss version="2.0"><channel><title>{path}</title>{items[path]}</channel></rss>',
+        )
+
+    o = HorizonOrchestrator(
+        Config(sources=SourcesConfig(), ai=AIConfig(provider="openai", model="test", api_key_env="TEST_API_KEY")),
+        StorageManager(data_dir=str(tmp_path / "data")), console=Console(file=StringIO()),
+    )
+    o.coverage = CollectionCoverage(
+        "2026-12-04", SECOND, frontiers={f"RSS/{source.name}": FIRST for source in sources},
+    )
+
+    async def fetch():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+            return await o._fetch_with_progress(
+                "RSS Feeds", RSSScraper(sources, client), FIRST, [source.name for source in sources],
+            )
+
+    result = asyncio.run(fetch())
+    assert result.status == "partial_failure"
+    assert set(result.failures) == {"Author / Blog/entry:2"}
+    assert [i.title for i in result.items] == ["good", "other"]
+    assert o.coverage.frontiers == {
+        "RSS/Author / Blog": FIRST, "RSS/working": SECOND, "RSS/empty": SECOND,
+    }
+    assert o.coverage.source_windows["RSS/empty"]["status"] == "empty"
+
+
+def test_oss_insight_snapshot_is_eligible_despite_collection_timestamp(tmp_path, monkeypatch):
+    snapshot_time = SECOND + timedelta(seconds=3)
+    monkeypatch.setattr("src.scrapers.ossinsight.datetime", SimpleNamespace(now=lambda tz: snapshot_time))
+
+    async def rows(self, period, language):
+        return [{"repo_name": "example/project", "repo_id": "123", "stars": 22}]
+
+    monkeypatch.setattr(OSSInsightScraper, "_fetch_period", rows)
+    config = Config(
+        sources=SourcesConfig(
+            hackernews=HackerNewsConfig(enabled=False), reddit=RedditConfig(enabled=False),
+            telegram=TelegramConfig(enabled=False),
+            ossinsight=OSSInsightConfig(enabled=True, languages=["All"]),
+        ),
+        ai=AIConfig(provider="openai", model="test", api_key_env="TEST_API_KEY"),
+    )
+    o = HorizonOrchestrator(config, StorageManager(data_dir=str(tmp_path / "data")), console=Console(file=StringIO()))
+    o.coverage = CollectionCoverage("2026-12-04", SECOND)
+
+    items = asyncio.run(o.fetch_all_sources(FIRST))
+    assert len(items) == 1
+    assert items[0].published_at == snapshot_time
+    assert o.coverage.frontiers["OSS Insight"] == SECOND
+    assert o.coverage.source_windows["OSS Insight"]["status"] == "success"
+    assert o.coverage.source_windows["OSS Insight"]["mode"] == "snapshot"

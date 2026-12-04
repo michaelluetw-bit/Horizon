@@ -78,7 +78,8 @@ class RSSScraper(BaseScraper):
         Returns:
             FetchResult: Items and per-feed failures
         """
-        result = FetchResult()
+        failed_feeds: set[str] = set()
+        result = FetchResult(failed_groups=failed_feeds)
         feed_windows = since_by_feed or {}
         sources = [source for source in self.config["sources"] if source.enabled]
         slots = asyncio.Semaphore(MAX_CONCURRENT_FEEDS)
@@ -99,8 +100,10 @@ class RSSScraper(BaseScraper):
             tasks = [group.create_task(fetch_source(source)) for source in sources]
 
         # Preserve configured feed order regardless of completion order.
-        for task in tasks:
+        for source, task in zip(sources, tasks, strict=True):
             feed_result = task.result()
+            if feed_result.failures:
+                failed_feeds.add(source.name)
             result.items.extend(feed_result.items)
             result.failures.update(feed_result.failures)
             result.successful += feed_result.successful

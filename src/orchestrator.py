@@ -513,7 +513,8 @@ class HorizonOrchestrator:
         if summary := os.getenv("GITHUB_STEP_SUMMARY"):
             with Path(summary).open("a", encoding="utf-8") as f:
                 f.write("\n## Collection coverage (separate from publication)\n\n")
-                f.write(f"- Within collection window: {fetched}; eligible after cross-edition dedupe: {eligible}.\n")
+                f.write(f"- Within collection window or current snapshot: {fetched}; "
+                        f"eligible after cross-edition dedupe: {eligible}.\n")
                 f.write("- A successful fetch is not proof of exhaustive upstream history.\n")
                 f.write("\n```json\n" + json.dumps(detail, indent=2) + "\n```\n")
 
@@ -591,7 +592,7 @@ class HorizonOrchestrator:
             # OSS Insight trending repos
             if self.config.sources.ossinsight and self.config.sources.ossinsight.enabled:
                 oss_scraper = OSSInsightScraper(self.config.sources.ossinsight, client)
-                tasks.append(self._fetch_with_progress("OSS Insight", oss_scraper, since))
+                tasks.append(self._fetch_with_progress("OSS Insight", oss_scraper, since, snapshot=True))
 
             # GDELT 2.0 DOC API (key-less global news)
             if self.config.sources.gdelt and self.config.sources.gdelt.enabled:
@@ -616,6 +617,7 @@ class HorizonOrchestrator:
 
     async def _fetch_with_progress(
         self, name: str, scraper: BaseScraper, since: datetime, rss_feeds: list[str] | None = None,
+        *, snapshot: bool = False,
     ) -> SourceFetchOutcome:
         """Fetch from a scraper with progress indication.
 
@@ -623,6 +625,7 @@ class HorizonOrchestrator:
             name: Source name for display
             scraper: Scraper instance
             since: Fetch items after this time
+            snapshot: Source returns a current ranking, not historical events.
 
         Returns:
             SourceFetchOutcome: Named fetch result and diagnostics
@@ -662,15 +665,23 @@ class HorizonOrchestrator:
                     stamp = stamp.replace(tzinfo=timezone.utc)
                 return self.coverage.since(key) <= stamp < self.coverage.until
 
-            items = [item for item in items if in_window(item)]
+            # A snapshot has no upstream publication times. Keep its observed
+            # timestamps and use the regular cross-edition dedupe downstream.
+            if not snapshot:
+                items = [item for item in items if in_window(item)]
             if rss_feeds is None:
                 self.coverage.observe(name, "empty" if result.status == "success" and not items else result.status)
+                if snapshot:
+                    self.coverage.source_windows[name]["mode"] = "snapshot"
             else:
-                unknown_failure = bool(result.failures.keys() - set(rss_feeds))
+                # Prefer the feed identities collected alongside each HTTP task;
+                # entry labels are only diagnostics, not checkpoint keys.
+                failed_feeds = result.failed_groups if result.failed_groups is not None else set(result.failures)
+                unknown_failure = bool(failed_feeds - set(rss_feeds))
                 feeds_with_items = {item.metadata.get("feed_name") for item in items}
                 for feed in rss_feeds:
                     status = (
-                        "failure" if result.status == "failure" or unknown_failure or feed in result.failures
+                        "failure" if result.status == "failure" or unknown_failure or feed in failed_feeds
                         else "success" if feed in feeds_with_items else "empty"
                     )
                     self.coverage.observe(f"RSS/{feed}", status)
