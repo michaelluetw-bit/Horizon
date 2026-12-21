@@ -312,7 +312,6 @@ docker compose run --rm horizon [OPTIONS]
 | **Twitter / X** | ユーザーの投稿 + キーワード検索（Apify） | あり（上位N件の返信） |
 | **GitHub** | ユーザーイベント & リポジトリのリリース | — |
 | **OpenBB** | ウォッチリスト/プロバイダー別の企業金融ニュース | — |
-| **OSS Insight** | 注目のオープンソースリポジトリ | — |
 | **GDELT** | クエリに一致するニュース | — |
 | **Google News** | RSSによるニュース検索 | — |
 
@@ -363,6 +362,13 @@ Horizonのユーザー・開発者向けQQグループで、情報源やプロ�
   <strong>QQグループ番号：1106121909</strong><br />
   QQでスキャンするか、グループ番号を検索して参加できます。
 </p>
+
+### コミュニティプロジェクト
+
+Horizon のユーザーが Horizon を中心に作ったプロジェクトです。各作者がメンテナンスしています。
+
+- [MastHead](https://github.com/ianewsfr-a11y/masthead)：Horizon のローカル Web コンソール。ドメインの作成と編集、パイプラインの段階的な実行、各記事が残された・統合された・除外された理由の確認ができます。
+- [Hovq](https://github.com/DEGSOL/HorizonManager)：セルフホスト版 Horizon 向けの Android クライアント。SSH で VPS に接続し、Ubuntu Server 24.04 LTS または Debian 12 への Horizon のインストール、情報源とスケジュールの管理、日報の閲覧ができ、新しい日報の準備ができると通知します。
 
 ## コントリビューション
 

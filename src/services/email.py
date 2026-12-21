@@ -11,7 +11,7 @@ import ssl
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.policy import default
-from email.utils import parseaddr
+from email.utils import formataddr, parseaddr
 from typing import List
 
 try:
@@ -86,6 +86,25 @@ if markdown is not None:
             return element, start, end
 
 
+def _find_subscriber(subscribers: List[str], address: str) -> str | None:
+    """Return the stored subscriber matching address, ignoring letter case.
+
+    Mail clients differ in how they case the From address, so "Reader@Example.com"
+    and "reader@example.com" must be treated as the same subscriber.
+    """
+    wanted = address.casefold()
+    return next((s for s in subscribers if s.casefold() == wanted), None)
+
+
+def _search_unseen_subject(mail: imaplib.IMAP4, keyword: str):
+    """Search unread messages by subject, sending non-ASCII keywords as UTF-8."""
+    if keyword.isascii():
+        return mail.search(None, f'(UNSEEN SUBJECT "{keyword}")')
+    # imaplib encodes arguments as ASCII; other text has to go as a literal.
+    mail.literal = keyword.encode("utf-8")
+    return mail.search("UTF-8", "UNSEEN", "SUBJECT")
+
+
 def _render_email_markdown(value: str) -> str:
     parser = markdown.Markdown()
     parser.inlinePatterns.register(
@@ -148,7 +167,7 @@ class EmailManager:
                         email_addr,
                     )
                     continue
-                if email_addr not in subscribers:
+                if _find_subscriber(subscribers, email_addr) is None:
                     storage_manager.add_subscriber(email_addr)
                     subscribers = storage_manager.load_subscribers()
                     self._send_reply(
@@ -163,8 +182,9 @@ class EmailManager:
             for email_addr in self._collect_senders_for_ids(
                 mail, self.config.unsubscribe_keyword, unsub_ids
             ):
-                if email_addr in subscribers:
-                    storage_manager.remove_subscriber(email_addr)
+                stored_addr = _find_subscriber(subscribers, email_addr)
+                if stored_addr is not None:
+                    storage_manager.remove_subscriber(stored_addr)
                     subscribers = storage_manager.load_subscribers()
                     self._send_reply(
                         email_addr,
@@ -196,8 +216,7 @@ class EmailManager:
     @staticmethod
     def _search_request_ids(mail, keyword: str) -> List[bytes]:
         """Return matching unseen message IDs for a subscription keyword."""
-        safe_keyword = keyword.replace("\\", "\\\\").replace('"', '\\"')
-        status, messages = mail.search(None, f'(UNSEEN SUBJECT "{safe_keyword}")')
+        status, messages = _search_unseen_subject(mail, keyword)
         if status != "OK" or not messages[0]:
             return []
         return messages[0].split()
@@ -291,8 +310,8 @@ class EmailManager:
                 for subscriber in subscribers:
                     msg = MIMEMultipart("alternative")
                     msg["Subject"] = subject
-                    msg["From"] = (
-                        f"{self.config.sender_name} <{self.config.email_address}>"
+                    msg["From"] = formataddr(
+                        (self.config.sender_name, self.config.email_address)
                     )
                     msg["To"] = subscriber
 
@@ -321,7 +340,9 @@ class EmailManager:
 
                 msg = MIMEText(body)
                 msg["Subject"] = subject
-                msg["From"] = f"{self.config.sender_name} <{self.config.email_address}>"
+                msg["From"] = formataddr(
+                    (self.config.sender_name, self.config.email_address)
+                )
                 msg["To"] = to_email
 
                 server.send_message(msg)

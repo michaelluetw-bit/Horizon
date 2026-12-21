@@ -13,13 +13,12 @@ from src.ai.enricher import EnrichmentBatchResult
 from src.automation.collection_coverage import CollectionCoverage
 from src.automation.horizon_daily_gate import COMPLETE, inspect_canonical_set
 from src.models import (
-    AIConfig, Config, ContentArtifact, ContentItem, GitHubSourceConfig, HackerNewsConfig, OSSInsightConfig,
-    RedditConfig, RSSSourceConfig, SourcesConfig, SourceType, TelegramConfig,
+    AIConfig, Config, ContentArtifact, ContentItem, GitHubSourceConfig,
+    RSSSourceConfig, SourcesConfig, SourceType,
 )
 from src.orchestrator import HorizonOrchestrator
 from src.scrapers.base import FetchResult
 from src.scrapers.github import GitHubScraper
-from src.scrapers.ossinsight import OSSInsightScraper
 from src.scrapers.rss import RSSScraper
 from src.storage.manager import StorageManager
 
@@ -207,31 +206,27 @@ def test_rss_entry_failure_only_holds_its_own_checkpoint(tmp_path):
     assert o.coverage.source_windows["RSS/empty"]["status"] == "empty"
 
 
-def test_oss_insight_snapshot_is_eligible_despite_collection_timestamp(tmp_path, monkeypatch):
+def test_snapshot_source_is_eligible_despite_collection_timestamp(tmp_path):
     snapshot_time = SECOND + timedelta(seconds=3)
-    monkeypatch.setattr("src.scrapers.ossinsight.datetime", SimpleNamespace(now=lambda tz: snapshot_time))
+    snapshot_item = article("snapshot-item", snapshot_time)
 
-    async def rows(self, period, language):
-        return [{"repo_name": "example/project", "repo_id": "123", "stars": 22}]
+    class FakeSnapshotScraper:
+        async def fetch(self, since):
+            return FetchResult(items=[snapshot_item], successful=1)
 
-    monkeypatch.setattr(OSSInsightScraper, "_fetch_period", rows)
     config = Config(
-        sources=SourcesConfig(
-            hackernews=HackerNewsConfig(enabled=False), reddit=RedditConfig(enabled=False),
-            telegram=TelegramConfig(enabled=False),
-            ossinsight=OSSInsightConfig(enabled=True, languages=["All"]),
-        ),
+        sources=SourcesConfig(),
         ai=AIConfig(provider="openai", model="test", api_key_env="TEST_API_KEY"),
     )
     o = HorizonOrchestrator(config, StorageManager(data_dir=str(tmp_path / "data")), console=Console(file=StringIO()))
     o.coverage = CollectionCoverage("2026-12-04", SECOND)
 
-    items = asyncio.run(o.fetch_all_sources(FIRST))
-    assert len(items) == 1
-    assert items[0].published_at == snapshot_time
-    assert o.coverage.frontiers["OSS Insight"] == SECOND
-    assert o.coverage.source_windows["OSS Insight"]["status"] == "success"
-    assert o.coverage.source_windows["OSS Insight"]["mode"] == "snapshot"
+    result = asyncio.run(o._fetch_with_progress("Snapshot Source", FakeSnapshotScraper(), FIRST, snapshot=True))
+    assert len(result.items) == 1
+    assert result.items[0].published_at == snapshot_time
+    assert o.coverage.frontiers["Snapshot Source"] == SECOND
+    assert o.coverage.source_windows["Snapshot Source"]["status"] == "success"
+    assert o.coverage.source_windows["Snapshot Source"]["mode"] == "snapshot"
 
 
 def test_github_same_repo_distinct_events_survive_across_and_within_editions(tmp_path, monkeypatch):

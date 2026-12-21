@@ -2,23 +2,21 @@
 
 import asyncio
 import logging
-import threading
-from typing import Any, Optional
+from typing import Optional
 
 import httpx
 
 from .base import BaseExtractor
 from ..models import TrafilaturaExtractorConfig
-from ..url_security import UnsafeURLError, safe_request
+from ..url_security import (
+    DEFAULT_MAX_ARTICLE_BYTES,
+    ResponseTooLargeError,
+    UnsafeURLError,
+    safe_request,
+)
 
 logger = logging.getLogger(__name__)
-
-# trafilatura 2.1.x–2.3.1 share one module-level lxml HTMLParser across
-# threads. Concurrent extract() calls can abort the process (SIGSEGV /
-# SIGABRT). Serialize extraction; HTTP stays concurrent. This is a temporary
-# mitigation, not a guarantee against all native crashes. See
-# https://github.com/adbar/trafilatura/issues/925
-_EXTRACT_LOCK = threading.Lock()
+MAX_ARTICLE_BYTES = DEFAULT_MAX_ARTICLE_BYTES
 
 ARTICLE_HEADERS = {
     "User-Agent": (
@@ -31,21 +29,6 @@ ARTICLE_HEADERS = {
 }
 
 
-def _extract_text(
-    trafilatura_module: Any,
-    html: str,
-    favor_precision: bool,
-    favor_recall: bool,
-) -> Optional[str]:
-    """Run trafilatura.extract under a process-wide lock."""
-    with _EXTRACT_LOCK:
-        return trafilatura_module.extract(
-            html,
-            favor_precision=favor_precision,
-            favor_recall=favor_recall,
-        ) or None
-
-
 class TrafilaturaExtractor(BaseExtractor):
     def __init__(self, config: TrafilaturaExtractorConfig):
         self._config = config
@@ -54,24 +37,30 @@ class TrafilaturaExtractor(BaseExtractor):
         try:
             import trafilatura
         except ImportError:
-            logger.warning("trafilatura is not installed; install with: uv pip install trafilatura>=2.1.0")
+            logger.warning("trafilatura is not installed; install with: uv pip install 'trafilatura>=2.4.0'")
             return None
 
         try:
-            response = await safe_request(client, "GET", url, headers=ARTICLE_HEADERS)
+            response = await safe_request(
+                client,
+                "GET",
+                url,
+                headers=ARTICLE_HEADERS,
+                max_bytes=MAX_ARTICLE_BYTES,
+            )
             response.raise_for_status()
-        except (httpx.HTTPError, UnsafeURLError) as e:
+        except (httpx.HTTPError, UnsafeURLError, ResponseTooLargeError) as e:
             logger.warning("Failed to fetch article %s: %s", url, e)
             return None
 
         try:
-            return await asyncio.to_thread(
-                _extract_text,
-                trafilatura,
+            text = await asyncio.to_thread(
+                trafilatura.extract,
                 response.text,
-                self._config.favor_precision,
-                self._config.favor_recall,
+                favor_precision=self._config.favor_precision,
+                favor_recall=self._config.favor_recall,
             )
+            return text or None
         except Exception as e:
             logger.warning("trafilatura extraction failed for %s: %s", url, e)
             return None
