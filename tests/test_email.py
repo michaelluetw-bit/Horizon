@@ -1,6 +1,8 @@
 import base64
 import imaplib
+from email import message_from_bytes
 from email.mime.multipart import MIMEMultipart
+from email.policy import default
 from unittest.mock import Mock
 
 import pytest
@@ -398,6 +400,43 @@ def test_check_subscriptions_matches_decoded_subject(
         operation.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("subscribe_keyword", "unsubscribe_keyword"),
+    [("订阅", "退订"), ("订阅", "UNSUBSCRIBE"), ("SUBSCRIBE", "ABBESTÄLLEN")],
+)
+def test_check_subscriptions_searches_non_ascii_keywords_as_utf8(
+    monkeypatch: pytest.MonkeyPatch, subscribe_keyword: str, unsubscribe_keyword: str
+) -> None:
+    monkeypatch.setenv("EMAIL_PASSWORD", "secret")
+    mail = Mock(spec=imaplib.IMAP4_SSL)
+    mail.literal = None
+    searched: list[str] = []
+
+    def search(charset: str | None, *criteria: str) -> tuple[str, list[bytes]]:
+        # Like imaplib: arguments are ASCII-encoded, a pending literal is consumed.
+        " ".join(criteria).encode("ascii")
+        literal, mail.literal = mail.literal, None
+        if literal is None:
+            assert charset is None
+            searched.append(criteria[0].split('"')[1])
+        else:
+            assert charset == "UTF-8"
+            assert criteria == ("UNSEEN", "SUBJECT")
+            searched.append(literal.decode("utf-8"))
+        return "OK", [b""]
+
+    mail.select.return_value = ("OK", [b"1"])
+    mail.search.side_effect = search
+    monkeypatch.setattr("src.services.email.imaplib.IMAP4_SSL", Mock(return_value=mail))
+    config = _email_config()
+    config.subscribe_keyword = subscribe_keyword
+    config.unsubscribe_keyword = unsubscribe_keyword
+
+    EmailManager(config).check_subscriptions(Mock(spec=StorageManager))
+
+    assert searched == [subscribe_keyword, unsubscribe_keyword]
+
+
 def test_check_subscriptions_logs_out_when_search_fails(monkeypatch):
     class FailingSearchIMAP:
         instances = []
@@ -431,3 +470,53 @@ def test_check_subscriptions_logs_out_when_search_fails(monkeypatch):
     # The search exception must not leave the authenticated connection open.
     assert FailingSearchIMAP.instances[0].closed is True
     assert FailingSearchIMAP.instances[0].logged_out is True
+
+
+@pytest.mark.parametrize("sender_name", ["Horizon Daily", "地平线日报", "Horizon, Inc."])
+def test_from_header_keeps_sender_name_and_address_apart(monkeypatch, sender_name):
+    monkeypatch.setenv("EMAIL_PASSWORD", "secret")
+    monkeypatch.setattr("src.services.email.smtplib.SMTP_SSL", FakeSMTP)
+    FakeSMTP.instances = []
+    manager = EmailManager(_email_config(sender_name=sender_name))
+
+    manager.send_daily_summary("# Hello", "Daily", ["user@example.com"])
+    manager._send_reply("user@example.com", "Subscribed", "Done")
+
+    messages = [message for smtp in FakeSMTP.instances for message in smtp.messages]
+    assert len(messages) == 2
+    for message in messages:
+        sent = message_from_bytes(message.as_bytes(), policy=default)
+        assert [(a.display_name, a.addr_spec) for a in sent["From"].addresses] == [
+            (sender_name, "noreply@example.com")
+        ]
+
+
+@pytest.mark.parametrize("keyword", ["SUBSCRIBE", "UNSUBSCRIBE"])
+def test_check_subscriptions_ignores_sender_address_case(
+    monkeypatch: pytest.MonkeyPatch, keyword: str
+) -> None:
+    monkeypatch.setenv("EMAIL_PASSWORD", "secret")
+    raw_message = f"From: Reader@Example.COM\r\nSubject: {keyword}\r\n\r\n".encode()
+    mail = Mock(spec=imaplib.IMAP4_SSL)
+    mail.select.return_value = ("OK", [b"1"])
+    mail.search.side_effect = [
+        ("OK", [b"1" if keyword == "SUBSCRIBE" else b""]),
+        ("OK", [b"1" if keyword == "UNSUBSCRIBE" else b""]),
+    ]
+    mail.fetch.return_value = ("OK", [(b"1 (RFC822)", raw_message)])
+    monkeypatch.setattr("src.services.email.imaplib.IMAP4_SSL", Mock(return_value=mail))
+    storage = Mock(spec=StorageManager)
+    storage.load_subscribers.return_value = ["reader@example.com"]
+    manager = EmailManager(_email_config())
+    reply = Mock()
+    monkeypatch.setattr(manager, "_send_reply", reply)
+
+    manager.check_subscriptions(storage)
+
+    if keyword == "SUBSCRIBE":
+        # Already subscribed under another casing: no duplicate entry.
+        storage.add_subscriber.assert_not_called()
+        reply.assert_not_called()
+    else:
+        # The stored entry is the one removed.
+        storage.remove_subscriber.assert_called_once_with("reader@example.com")

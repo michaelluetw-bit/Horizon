@@ -24,7 +24,7 @@ dependencies = [
     "mcp>=1.0.0,<2",
     "opencc-python-reimplemented>=0.1.7",
     "tzdata>=2025.2",
-    "trafilatura>=2.1.0",
+    "trafilatura>=2.4.0",
     "qrcode>=7.4",
 ]
 
@@ -41,6 +41,9 @@ openbb = [
 twitter = [
     "playwright>=1.40.0",
     "playwright-stealth>=1.0.0",
+]
+litellm = [
+    "litellm>=1.97.0,<1.106.0",
 ]
 [project.scripts]
 horizon = "src.main:main"
