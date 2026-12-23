@@ -330,14 +330,14 @@ def test_sync_reports_origin_fetch_failure(tmp_path: Path) -> None:
     assert not target.exists()
 
 
-def test_only_horizon_daily_can_run_horizon_on_a_schedule() -> None:
+def test_only_horizon_daily_runs_horizon_via_watchdog_dispatch() -> None:
     canonical = (ROOT / ".github/workflows/horizon_daily.yml").read_text(encoding="utf-8")
     deployment = (ROOT / ".github/workflows/deploy-docs.yml").read_text(encoding="utf-8")
 
     assert not (ROOT / ".github/workflows/daily-summary.yml").exists()
-    assert "cron: '17 20 * * *'" in canonical
-    assert "cron: '17 0 * * *'" not in canonical
-    assert "cron: '0 0 * * *'" not in canonical
+    assert "schedule:" not in canonical
+    assert "cron:" not in canonical
+    assert "workflow_dispatch:" in canonical
     assert "TZ: Asia/Taipei" in canonical
     assert "group: horizon-daily" in canonical
     assert 'uv run horizon --target-date "$TARGET_DATE" --coverage-ref origin/main' in canonical
@@ -350,14 +350,13 @@ def test_only_horizon_daily_can_run_horizon_on_a_schedule() -> None:
     assert "peaceiris/actions-gh-pages" in deployment
 
 
-def test_daily_workflow_has_only_the_production_primary_schedule() -> None:
+def test_daily_workflow_has_no_github_actions_schedule() -> None:
     workflow = (ROOT / ".github/workflows/horizon_daily.yml").read_text(encoding="utf-8")
 
-    assert workflow.count("cron:") == 1
-    assert "cron: '17 20 * * *'" in workflow
-    assert "cron: '5 0 * * *'" not in workflow
-    assert "cron: '37 1 15 7 *'" not in workflow
-    assert "cron: '50 23 * * *'" not in workflow
+    assert workflow.count("cron:") == 0
+    assert "schedule:" not in workflow
+    assert "cron: '17 20 * * *'" not in workflow
+    assert "workflow_dispatch:" in workflow
 
 
 def test_watchdog_has_only_the_production_fallback_schedule() -> None:

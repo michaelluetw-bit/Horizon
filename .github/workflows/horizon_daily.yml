@@ -3,8 +3,6 @@ name: Horizon Daily Aggregation
 run-name: "Horizon Daily ${{ github.event_name }} / ${{ inputs.trigger_source || 'primary-or-manual' }} #${{ github.run_number }}"
 
 on:
-  schedule:
-    - cron: '17 20 * * *'  # 每天 UTC 20:17（台灣時間 04:17）
   workflow_dispatch:
     inputs:
       trigger_source:
