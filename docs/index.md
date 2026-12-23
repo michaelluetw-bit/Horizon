@@ -28,6 +28,8 @@ title: Home
   {% endfor %}
 </ul>
 
+[缺刊紀錄](missing-editions) — 沒有出刊的日期與原因
+
 </div>
 
 <div id="lang-en" class="lang-section" markdown="1">
@@ -52,5 +54,7 @@ Welcome to [Horizon](https://github.com/thysrael/Horizon), an AI-driven informat
     <li><em>No posts yet</em></li>
   {% endfor %}
 </ul>
+
+[Missing editions](missing-editions) — dates with no edition, and why
 
 </div>
