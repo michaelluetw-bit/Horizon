@@ -74,6 +74,7 @@
         "enabled": true,
         "category": "github-trending",
         "use_feed_date_for_undated": true,
+        "max_items_per_run": 5,
         "profile": "tech-news"
       },
       {

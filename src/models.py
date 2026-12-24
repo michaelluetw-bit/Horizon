@@ -354,6 +354,8 @@ class RSSSourceConfig(BaseModel):
     content_extractor: Optional[str] = None
     # For ranking feeds whose entries carry no date: date them by the feed itself.
     use_feed_date_for_undated: bool = False
+    # Keep at most this many new entries per run, in feed order.
+    max_items_per_run: Optional[int] = Field(default=None, gt=0)
     profile: ProfileRoute = None
 
 

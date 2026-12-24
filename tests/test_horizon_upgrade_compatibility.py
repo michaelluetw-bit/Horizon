@@ -31,6 +31,10 @@ def test_cloud_config_keeps_languages_and_sources_with_top_ten_digest():
     assert {
         source.name for source in config.sources.rss if source.use_feed_date_for_undated
     } == {"GitHub Trending - Daily"}
+    assert {
+        source.name: source.max_items_per_run
+        for source in config.sources.rss if source.max_items_per_run is not None
+    } == {"GitHub Trending - Daily": 5}
     assert {source.subreddit for source in config.sources.reddit.subreddits} == {
         "MachineLearning",
         "LocalLLaMA",

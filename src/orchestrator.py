@@ -275,6 +275,10 @@ class HorizonOrchestrator:
                 self.console.print("[yellow]No new content found. Exiting.[/yellow]")
                 return
 
+            # After the cross-edition dedupe, so already published entries at the top
+            # of a ranking do not use up the places of new ones.
+            all_items = self.limit_feed_items(all_items)
+
             # 3. Merge cross-source duplicates by URL or GitHub event identity
             merged_items = self.merge_cross_source_duplicates(all_items)
             if len(merged_items) < len(all_items):
@@ -688,6 +692,30 @@ class HorizonOrchestrator:
         if meta.get("domain"):
             return meta["domain"]
         return item.author or "unknown"
+
+    def limit_feed_items(self, items: List[ContentItem]) -> List[ContentItem]:
+        """Apply each RSS feed's ``max_items_per_run``, keeping feed order."""
+        limits = {
+            feed.name: feed.max_items_per_run
+            for feed in self.config.sources.rss
+            if feed.max_items_per_run is not None
+        }
+        if not limits:
+            return items
+
+        kept: List[ContentItem] = []
+        seen: Dict[str, int] = defaultdict(int)
+        for item in items:
+            feed = item.metadata.get("feed_name") if item.source_type == SourceType.RSS else None
+            if feed in limits:
+                seen[feed] += 1
+                if seen[feed] > limits[feed]:
+                    continue
+            kept.append(item)
+        for feed, count in seen.items():
+            if count > limits[feed]:
+                self.console.print(f"   Limited {feed} to {limits[feed]} of {count} new items")
+        return kept
 
     def merge_cross_source_duplicates(self, items: List[ContentItem]) -> List[ContentItem]:
         """Merge same-URL items using the same content policy as topic dedup."""
