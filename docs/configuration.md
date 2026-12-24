@@ -474,7 +474,12 @@ for validation and fallback rules.
 }
 ```
 
+- `use_feed_date_for_undated`: Entries without a date are skipped by default. Set this to `true` for ranking feeds, such as GitHub Trending, whose entries have no date of their own: they then use the date of the feed itself. A feed that has no date either is reported as a failure.
+- `max_items_per_run`: Optional cap on how many new entries of this feed go into one run, taken in feed order. In the daily workflow it applies after entries published in the last 14 days are removed, so repeats at the top of a ranking do not use up the places. Omit it for no cap. MCP fetches do not apply it.
+
 ### Reddit
+
+> Reddit ended RSS feeds on 2026-11-13 and stopped accepting new public API requests on 2026-10-31 ([changelog](https://support.reddithelp.com/hc/en-us/articles/54353370049684-Changelog-October-8-2026)). Logged-out requests from GitHub Actions runners have been blocked in the daily workflow, so `data/config.github.json` turns this source off.
 
 Reddit scraping is free and does not require API keys. Subreddit posts and comments prefer `old.reddit.com`; JSON and RSS endpoints are used as fallbacks when needed.
 
