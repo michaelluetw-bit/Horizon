@@ -21,6 +21,16 @@ def test_cloud_config_keeps_languages_and_sources_with_top_ten_digest():
         "GitHub Trending - Daily",
         "LWN.net",
     }
+    # LWN needs a subscriber key; Reddit ended RSS and blocks logged-out runners.
+    assert {source.name for source in config.sources.rss if source.enabled} == {
+        "Simon Willison",
+        "GitHub Trending - Daily",
+    }
+    assert config.sources.reddit.enabled is False
+    # Trending entries carry no date, so without this every one is skipped.
+    assert {
+        source.name for source in config.sources.rss if source.use_feed_date_for_undated
+    } == {"GitHub Trending - Daily"}
     assert {source.subreddit for source in config.sources.reddit.subreddits} == {
         "MachineLearning",
         "LocalLLaMA",

@@ -597,3 +597,63 @@ def test_feed_http_error_redacts_expanded_query_credentials(monkeypatch) -> None
     assert result.failures["Private"].startswith("HTTPStatusError:")
     assert "403" in result.failures["Private"]
     assert "s3cr3t-value" not in result.failures["Private"]
+
+
+# Same shape as the GitHub Trending feed: only the channel carries a date.
+_RANKING_FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Ranking</title>
+  <pubDate>Fri, 24 Apr 2026 06:46:52 GMT</pubDate>
+  <item><title>owner/one</title><link>https://github.com/owner/one</link></item>
+  <item><title>owner/two</title><link>https://github.com/owner/two</link></item>
+</channel></rss>
+"""
+
+
+def _fetch_ranking(feed_text: str, since: datetime = _SINCE, *, opted_in: bool = True):
+    source = RSSSourceConfig(
+        name="Ranking",
+        url="https://example.com/ranking.xml",
+        use_feed_date_for_undated=opted_in,
+    )
+    return asyncio.run(RSSScraper([source], _make_feed_client(feed_text)).fetch(since))
+
+
+def test_undated_entries_use_feed_date_when_opted_in() -> None:
+    result = _fetch_ranking(_RANKING_FEED)
+
+    assert result.status == "success"
+    assert [item.title for item in result.items] == ["owner/one", "owner/two"]
+    assert {item.published_at for item in result.items} == {
+        datetime(2026, 4, 24, 6, 46, 52, tzinfo=timezone.utc)
+    }
+
+
+def test_undated_entries_are_still_skipped_by_default() -> None:
+    result = _fetch_ranking(_RANKING_FEED, opted_in=False)
+
+    assert result.items == []
+    assert result.status == "empty"
+
+
+def test_feed_not_rebuilt_since_last_run_adds_nothing() -> None:
+    later = datetime(2026, 4, 24, 20, 30, tzinfo=timezone.utc)
+
+    assert _fetch_ranking(_RANKING_FEED, later).status == "empty"
+
+
+def test_entry_date_wins_over_feed_date() -> None:
+    old_entry = _RANKING_FEED.replace(
+        "<title>owner/one</title>",
+        "<title>owner/one</title><pubDate>Thu, 23 Apr 2026 12:00:00 GMT</pubDate>",
+    )
+
+    assert [item.title for item in _fetch_ranking(old_entry).items] == ["owner/two"]
+
+
+def test_opted_in_feed_without_any_date_is_a_failure() -> None:
+    result = _fetch_ranking(
+        _RANKING_FEED.replace("<pubDate>Fri, 24 Apr 2026 06:46:52 GMT</pubDate>", "")
+    )
+
+    assert result.status == "failure"
+    assert "no usable date" in result.failures["Ranking"]

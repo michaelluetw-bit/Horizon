@@ -285,3 +285,51 @@ def test_github_same_repo_distinct_events_survive_across_and_within_editions(tmp
         commit(tmp_path)
 
     assert analyzed == [[created.id], [pushed.id, pushed_again.id]]
+
+
+def test_ranking_entries_enter_the_window_but_published_ones_do_not_repeat(tmp_path):
+    """An undated ranking repeats daily; only repos not yet published stay eligible."""
+    source = RSSSourceConfig(
+        name="Ranking", url="https://feeds.example.test/ranking.xml",
+        use_feed_date_for_undated=True,
+    )
+
+    def response(request):
+        return httpx.Response(
+            200, headers={"Content-Type": "application/rss+xml"},
+            text='<rss version="2.0"><channel><title>Ranking</title>'
+                 "<pubDate>Thu, 03 Dec 2026 06:46:52 GMT</pubDate>"
+                 "<item><title>seen</title><link>https://github.com/owner/seen</link></item>"
+                 "<item><title>new</title><link>https://github.com/owner/new</link></item>"
+                 "</channel></rss>",
+        )
+
+    o = HorizonOrchestrator(
+        Config(
+            sources=SourcesConfig(rss=[source]),
+            ai=AIConfig(provider="openai", model="test", api_key_env="TEST_API_KEY"),
+        ),
+        StorageManager(data_dir=str(tmp_path / "data")), console=Console(file=StringIO()),
+    )
+    published = article("yesterday", FIRST, url="https://github.com/owner/seen")
+    o.coverage = CollectionCoverage(
+        "2026-12-04", SECOND, frontiers={"RSS/Ranking": FIRST},
+        recent={key: FIRST for key in o._coverage_keys(published)},
+    )
+
+    async def fetch():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+            return await o._fetch_with_progress(
+                "RSS Feeds", RSSScraper([source], client), FIRST, ["Ranking"],
+            )
+
+    items = asyncio.run(fetch()).items
+    # Dated by the feed, so entries fall before the exclusive cutoff.
+    assert [item.title for item in items] == ["seen", "new"]
+    assert o.coverage.source_windows["RSS/Ranking"]["status"] == "success"
+    # The same filter that run() applies before analysis.
+    eligible = [
+        item.title for item in items
+        if not o._coverage_keys(item) & o.coverage.recent.keys()
+    ]
+    assert eligible == ["new"]

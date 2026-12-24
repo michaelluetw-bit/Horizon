@@ -352,6 +352,8 @@ class RSSSourceConfig(BaseModel):
     enabled: bool = True
     category: Optional[str] = None
     content_extractor: Optional[str] = None
+    # For ranking feeds whose entries carry no date: date them by the feed itself.
+    use_feed_date_for_undated: bool = False
     profile: ProfileRoute = None
 
 

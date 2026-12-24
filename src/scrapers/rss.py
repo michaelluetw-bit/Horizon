@@ -198,10 +198,17 @@ class RSSScraper(BaseScraper):
         ):
             raise ValueError("Invalid RSS/Atom feed")
 
+        feed_date = None
+        if source.use_feed_date_for_undated:
+            feed_date = self._parse_date(feed.feed)
+            if feed_date is None:
+                # Report it: skipping every entry would look like a quiet day.
+                raise ValueError("Feed has no usable date for its undated entries")
+
         feed_id = _feed_id(str(source.url), safe_feed_url)
         for ordinal, entry in enumerate(feed.entries, start=1):
             try:
-                published_at = self._parse_date(entry)
+                published_at = self._parse_date(entry) or feed_date
                 if not published_at or published_at < since:
                     continue
 
@@ -264,10 +271,10 @@ class RSSScraper(BaseScraper):
         return result
 
     def _parse_date(self, entry: dict) -> datetime:
-        """Parse publication date from feed entry.
+        """Parse publication date from a feed entry or the feed's own metadata.
 
         Args:
-            entry: Feed entry data
+            entry: Feed entry or feed-level data
 
         Returns:
             datetime: Parsed publication date or None
