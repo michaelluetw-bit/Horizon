@@ -635,10 +635,34 @@ def test_undated_entries_are_still_skipped_by_default() -> None:
     assert result.status == "empty"
 
 
-def test_feed_not_rebuilt_since_last_run_adds_nothing() -> None:
+def test_feed_not_rebuilt_since_last_run_adds_nothing_and_warns(caplog) -> None:
     later = datetime(2026, 4, 24, 20, 30, tzinfo=timezone.utc)
 
-    assert _fetch_ranking(_RANKING_FEED, later).status == "empty"
+    with caplog.at_level(logging.WARNING, logger="src.scrapers.rss"):
+        assert _fetch_ranking(_RANKING_FEED, later).status == "empty"
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "RSS feed Ranking is out of date: dated 2026-04-24T06:46:52+00:00, "
+        "collecting since 2026-04-24T20:30:00+00:00"
+    ]
+
+
+def test_ranking_feed_without_entries_warns(caplog) -> None:
+    feed = _RANKING_FEED.split("  <item>", 1)[0] + "</channel></rss>"
+
+    with caplog.at_level(logging.WARNING, logger="src.scrapers.rss"):
+        assert _fetch_ranking(feed).status == "empty"
+
+    assert [record.getMessage() for record in caplog.records] == [
+        "RSS feed Ranking has no entries"
+    ]
+
+
+def test_current_ranking_feed_does_not_warn(caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="src.scrapers.rss"):
+        assert _fetch_ranking(_RANKING_FEED).status == "success"
+
+    assert caplog.records == []
 
 
 def test_entry_date_wins_over_feed_date() -> None:

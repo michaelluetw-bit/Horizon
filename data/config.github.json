@@ -70,7 +70,7 @@
       },
       {
         "name": "GitHub Trending - Daily",
-        "url": "https://mshibanami.github.io/GitHubTrendingRSS/daily/all.xml",
+        "url": "https://raw.githubusercontent.com/mshibanami/GitHubTrendingRSS/generated-feeds/daily/all.xml",
         "enabled": true,
         "category": "github-trending",
         "use_feed_date_for_undated": true,

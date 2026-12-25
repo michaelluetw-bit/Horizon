@@ -204,6 +204,14 @@ class RSSScraper(BaseScraper):
             if feed_date is None:
                 # Report it: skipping every entry would look like a quiet day.
                 raise ValueError("Feed has no usable date for its undated entries")
+            # A ranking always has entries, so either case means a broken or old copy.
+            if not feed.entries:
+                logger.warning("RSS feed %s has no entries", source.name)
+            elif feed_date < since:
+                logger.warning(
+                    "RSS feed %s is out of date: dated %s, collecting since %s",
+                    source.name, feed_date.isoformat(), since.isoformat(),
+                )
 
         feed_id = _feed_id(str(source.url), safe_feed_url)
         for ordinal, entry in enumerate(feed.entries, start=1):
