@@ -14,6 +14,7 @@ import httpx
 from rich.console import Console
 
 from .automation.collection_coverage import CollectionCoverage, identity_hash
+from .trending import AnalysisCache, FEED, fingerprint, trending
 from .console_icons import get_icons
 from .models import Config, ContentItem, SourceType
 from .storage.manager import StorageManager, safe_output_path
@@ -159,6 +160,29 @@ class HorizonOrchestrator:
 
     coverage: CollectionCoverage | None = None
 
+    _analysis_cache: AnalysisCache | None = None
+
+    def _audit(self, stage: str, items: List[ContentItem], **detail) -> None:
+        if self.coverage is None:
+            return
+        counts = defaultdict(int)
+        candidates = []
+        for item in items:
+            source = item.source_type.value
+            if item.source_type == SourceType.RSS:
+                source += "/" + str(item.metadata.get("feed_name"))
+            counts[source] += 1
+            if trending(item):
+                row = {"id": fingerprint(item.id)[:16]}
+                if stage == "analysis":
+                    analysis = item.processing.analysis if item.processing else None
+                    row["score"] = analysis.score if analysis else None
+                    row["cached"] = bool(self._analysis_cache and item.id in self._analysis_cache.hits)
+                candidates.append(row)
+        event = {"edition": self.coverage.edition, "stage": stage, "sources": counts,
+                 "trending": len(candidates), "candidates": candidates, **detail}
+        self.console.print("HORIZON_STAGE " + json.dumps(event), markup=False, soft_wrap=True)
+
     icons = get_icons()
 
     def __init__(
@@ -257,7 +281,11 @@ class HorizonOrchestrator:
                 )
 
             # 2. Fetch content from all sources
+            self._analysis_cache = None
+            if self.coverage is not None and (path := os.getenv("HORIZON_TRENDING_CACHE")):
+                self._analysis_cache = AnalysisCache(Path(path), self.coverage.edition, self.config.ai)
             all_items = await self.fetch_all_sources(since)
+            self._audit("within_window", all_items)
             self.console.print(
                 f"{self.icons['fetched']} Fetched {len(all_items)} items from all sources\n"
             )
@@ -269,6 +297,7 @@ class HorizonOrchestrator:
                     if not self._coverage_keys(item) & self.coverage.recent.keys()
                 ]
                 self._report_collection_coverage(bounded_count, len(all_items))
+                self._audit("after_history", all_items, removed=bounded_count - len(all_items))
             if self.last_fetch_report and self.last_fetch_report.all_failed:
                 raise RuntimeError(self.last_fetch_report.failure_message())
             if self.coverage is None and not all_items:
@@ -278,9 +307,13 @@ class HorizonOrchestrator:
             # After the cross-edition dedupe, so already published entries at the top
             # of a ranking do not use up the places of new ones.
             all_items = self.limit_feed_items(all_items)
+            self._audit("after_cap", all_items, limit=next(
+                (feed.max_items_per_run for feed in self.config.sources.rss or [] if feed.name == FEED), None
+            ))
 
             # 3. Merge cross-source duplicates by URL or GitHub event identity
             merged_items = self.merge_cross_source_duplicates(all_items)
+            self._audit("after_url_merge", merged_items)
             if len(merged_items) < len(all_items):
                 self.console.print(
                     f"{self.icons['merge']} Merged "
@@ -291,14 +324,17 @@ class HorizonOrchestrator:
             # 4. Analyze with AI
             analyzed_items = await self.analyze_items(merged_items) if merged_items else []
             self.console.print(
-                f"{self.icons['ai']} Analyzed {len(analyzed_items)} items with AI\n"
+                f"{self.icons['ai']} First-pass results: {len(analyzed_items)} items (including cache hits)\n"
             )
 
+            self._audit("analysis", analyzed_items, cache_enabled=self._analysis_cache is not None,
+                        cache_hits=len(self._analysis_cache.hits) if self._analysis_cache else 0)
             # 5. Filter, deduplicate, and balance the digest
             filtering_result = await self.select_digest_items(
                 analyzed_items,
             )
             important_items = filtering_result.items
+            self._audit("selected", important_items)
 
             # Show per-sub-source selection breakdown
             selected_counts: Dict[str, int] = defaultdict(int)
@@ -346,6 +382,8 @@ class HorizonOrchestrator:
                 self.console.print(
                     f"{self.icons['save']} Saved {lang.upper()} summary to: {summary_path}\n"
                 )
+
+                self._audit("rendered", language_items, language=lang)
 
                 # Copy to docs/ for GitHub Pages
                 try:
@@ -412,6 +450,11 @@ class HorizonOrchestrator:
                 f"[bold green]{self.icons['success']} "
                 "Horizon completed successfully![/bold green]"
             )
+            if self._analysis_cache is not None:
+                self._analysis_cache.save({
+                    item.id for item in important_items if item.processing
+                    and set(self.config.ai.languages).intersection(item.processing.artifacts)
+                })
             usage = get_usage_snapshot()
             if usage.total_tokens > 0:
                 self.console.print(
@@ -632,6 +675,11 @@ class HorizonOrchestrator:
             # A snapshot has no upstream publication times. Keep its observed
             # timestamps and use the regular cross-edition dedupe downstream.
             if not snapshot:
+                if rss_feeds and FEED in rss_feeds:
+                    self._audit("rss_before_upper_bound", items, until=self.coverage.until.isoformat(),
+                                at_or_after_cutoff=sum(
+                                    trending(item) and not in_window(item) for item in items
+                                ))
                 items = [item for item in items if in_window(item)]
             if rss_feeds is None:
                 self.coverage.observe(name, "empty" if result.status == "success" and not items else result.status)
@@ -795,6 +843,7 @@ class HorizonOrchestrator:
     ) -> FilteringPipelineResult:
         """Apply score thresholding, optional topic dedup, and digest balancing."""
         threshold_items = self._eligible_items(items, threshold)
+        self._audit("after_profile", threshold_items)
 
         if log:
             self.console.print(
@@ -822,6 +871,7 @@ class HorizonOrchestrator:
                 else:
                     deduped_items.extend(profile_items)
             deduped_items.sort(key=filtering.score_of, reverse=True)
+        self._audit("after_topic", deduped_items)
         topic_dedup_removed = len(threshold_items) - len(deduped_items)
 
         if log and topic_dedup_removed:
@@ -864,6 +914,7 @@ class HorizonOrchestrator:
 
         # Targeted re-analysis can lower a score, so reapply profile filters.
         eligible = self._eligible_items(candidates, threshold)
+        self._audit("before_balance", eligible)
         balanced = self.apply_balanced_digest(eligible, log=log)
         return FilteringPipelineResult(
             items=balanced.items,
@@ -1058,4 +1109,6 @@ class HorizonOrchestrator:
             throttle_sec=self.config.ai.throttle_sec,
         )
 
+        if self._analysis_cache is not None:
+            analyzer.cache = self._analysis_cache
         return await analyzer.analyze_batch(items)

@@ -3,10 +3,12 @@
 import asyncio
 import calendar
 import hashlib
+import json
 import logging
 import math
 import os
 import re
+import sys
 from datetime import datetime, timezone
 from typing import List, Optional
 from email.utils import parsedate_to_datetime
@@ -198,10 +200,26 @@ class RSSScraper(BaseScraper):
         ):
             raise ValueError("Invalid RSS/Atom feed")
 
+        audit = None
         feed_date = None
         if source.use_feed_date_for_undated:
             feed_date = self._parse_date(feed.feed)
+            headers = dict(response.headers)
+            audit = {
+                "feed": source.name, "since": since.isoformat(),
+                "feed_date": feed_date.isoformat() if feed_date else None,
+                "raw": len(feed.entries), "fallback": 0, "stale": 0,
+                "sha256": hashlib.sha256(response.content).hexdigest(),
+                "http": int(response.status_code),
+                "age": headers.get("age", "")[:16],
+                "date": headers.get("date", "")[:64],
+                "last_modified": headers.get("last-modified", "")[:64],
+                "x_cache": headers.get("x-cache", "")[:48],
+                "etag_hash": hashlib.sha256(headers.get("etag", "").encode()).hexdigest()
+                if "etag" in headers else None,
+            }
             if feed_date is None:
+                print("HORIZON_RSS " + json.dumps(dict(audit, error="missing_feed_date")), file=sys.stderr)
                 # Report it: skipping every entry would look like a quiet day.
                 raise ValueError("Feed has no usable date for its undated entries")
             # A ranking always has entries, so either case means a broken or old copy.
@@ -216,7 +234,11 @@ class RSSScraper(BaseScraper):
         feed_id = _feed_id(str(source.url), safe_feed_url)
         for ordinal, entry in enumerate(feed.entries, start=1):
             try:
-                published_at = self._parse_date(entry) or feed_date
+                published_at = self._parse_date(entry)
+                if audit is not None:
+                    audit["fallback"] += int(published_at is None)
+                    published_at = published_at or feed_date
+                    audit["stale"] += int(published_at < since)
                 if not published_at or published_at < since:
                     continue
 
@@ -274,6 +296,9 @@ class RSSScraper(BaseScraper):
                 result.failures[label] = error
                 logger.warning("Skipping RSS entry %s: %s", label, error)
 
+        if audit is not None:
+            audit.update(parsed=len(result.items), rejected=len(result.failures))
+            print("HORIZON_RSS " + json.dumps(audit), file=sys.stderr)
         # A feed with only rejected entries is not a successful empty response.
         result.successful = int(bool(result.items) or not result.failures)
         return result

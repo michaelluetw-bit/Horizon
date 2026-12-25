@@ -127,10 +127,20 @@ jobs:
         if: steps.preflight.outputs.decision == 'READY'
         run: cp data/config.github.json data/config.json
 
+      - name: Restore unpublished Trending analyses
+        if: steps.preflight.outputs.decision == 'READY' && github.ref == 'refs/heads/main'
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/trending-analysis.json
+          key: horizon-trending-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: horizon-trending-v1-
+
       - name: Run Horizon pipeline
         if: steps.preflight.outputs.decision == 'READY'
         env:
           TARGET_DATE: ${{ steps.provenance.outputs.target_date }}
+          HORIZON_TRENDING_CACHE: ${{ runner.temp }}/trending-analysis.json
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           DASHSCOPE_API_KEY: ${{ secrets.DASHSCOPE_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -152,6 +162,14 @@ jobs:
           python scripts/horizon_daily_gate.py validate \
             --root "$GITHUB_WORKSPACE" \
             --target-date "$TARGET_DATE"
+
+      - name: Save unpublished Trending analyses
+        if: steps.preflight.outputs.decision == 'READY' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/trending-analysis.json
+          key: horizon-trending-v1-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Stage exact canonical artifacts
         if: steps.preflight.outputs.decision == 'READY'
