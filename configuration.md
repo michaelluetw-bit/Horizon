@@ -474,7 +474,7 @@ for validation and fallback rules.
 }
 ```
 
-- `use_feed_date_for_undated`: Entries without a date are skipped by default. Set this to `true` for ranking feeds, such as GitHub Trending, whose entries have no date of their own: they then use the date of the feed itself. A feed that has no date either is reported as a failure.
+- `use_feed_date_for_undated`: Entries without a date are skipped by default. Set this to `true` for ranking feeds, such as GitHub Trending, whose entries have no date of their own: they then use the date of the feed itself. A feed that has no date either is reported as a failure, and an empty or out-of-date one logs a warning.
 - `max_items_per_run`: Optional cap on how many new entries of this feed go into one run, taken in feed order. In the daily workflow it applies after entries published in the last 14 days are removed, so repeats at the top of a ranking do not use up the places. Omit it for no cap. MCP fetches do not apply it.
 
 ### Reddit
