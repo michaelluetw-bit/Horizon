@@ -3,27 +3,27 @@
 import asyncio
 import hashlib
 import json
-from datetime import datetime, timedelta
+from datetime import datetime
 from io import StringIO
 from pathlib import Path
 from unittest.mock import AsyncMock
 
+import feedparser
 import httpx
 import pytest
 from rich.console import Console
 
 from src.ai.enricher import EnrichmentBatchResult
 from src.automation.collection_coverage import CollectionCoverage
-from src.models import Config, ContentAnalysis, ContentArtifact
+from src.models import Config, ContentArtifact
 from src.orchestrator import HorizonOrchestrator
 from src.scrapers.rss import RSSScraper
 from src.storage.manager import StorageManager
-from src.trending import FEED, AnalysisCache
 
+FEED = "GitHub Trending - Daily"
 SNAPSHOT = Path(__file__).parent / "fixtures/trending-20261224.xml"
 UNTIL = datetime.fromisoformat("2026-12-24T20:31:18+00:00")
 PREVIOUS = datetime.fromisoformat("2026-12-23T20:31:21+00:00")
-STAMP = datetime.fromisoformat("2026-12-24T06:57:57+00:00")
 
 
 def pipeline(tmp_path):
@@ -62,75 +62,119 @@ def stages(o):
     ]
 
 
-def test_snapshot_daily_pipeline_and_next_run(tmp_path, monkeypatch, capsys):
+def run_daily(o, monkeypatch, xml, scores):
+    """Run the whole daily pipeline on ``xml``; the AI answers from ``scores``."""
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
-    path = tmp_path / "cache.json"
-    monkeypatch.setenv("HORIZON_TRENDING_CACHE", str(path))
-    xml = SNAPSHOT.read_bytes()
-    client = AsyncMock()
-    client.complete.return_value = (
-        '{"score":7,"reason":"mock","summary":"mock","tags":[]}'
-    )
-    for day in range(2):
-        o = pipeline(tmp_path)
-        delta = timedelta(days=day)
-        o.coverage.edition = str((UNTIL + delta + timedelta(hours=8)).date())
-        o.coverage.until += delta
-        o.coverage.frontiers["RSS/" + FEED] += delta
-        o.ai_client = client
-        o.config.digest.max_items = 1
-        o.config.processing.profile_settings["tech-news"].topic_dedup = False
+    o.config.processing.profile_settings["tech-news"].topic_dedup = False
 
-        async def gather(since):
-            items = await collect(
-                o, xml.replace(b"Thu, 24 Dec", b"Fri, 25 Dec") if day else xml
-            )
-            assert len(items) == 23 and all(
-                i.published_at == STAMP + delta for i in items
-            )
+    async def complete(system, user, **kwargs):
+        score = next(score for title, score in scores.items() if title in user)
+        return json.dumps({"score": score, "reason": "r", "summary": "s", "tags": []})
+
+    async def gather(since):
+        items = await collect(o, xml)
+        if items:  # The first entry was already published.
             for key in o._coverage_keys(items[0]):
                 o.coverage.recent[key] = PREVIOUS
-            return items
+        return items
 
-        async def enrich(items):
-            assert len(items) == 1 and items[0].title == "pydantic/pydantic"
+    async def enrich(items):
+        for item in items:
             for lang in o.config.ai.languages:
-                items[0].processing.artifacts[lang] = ContentArtifact(
+                item.processing.artifacts[lang] = ContentArtifact(
                     language=lang, title="mock"
                 )
-            return EnrichmentBatchResult(succeeded_ids=[items[0].id])
+        return EnrichmentBatchResult(succeeded_ids=[item.id for item in items])
 
-        o.fetch_all_sources = gather
-        o.enrich_items = enrich
-        asyncio.run(o.run(target_date=o.coverage.edition))
-        records = {r["stage"]: r for r in stages(o)}
-        assert [
-            records[s]["trending"]
-            for s in (
-                "within_window",
-                "after_history",
-                "after_cap",
-                "after_url_merge",
-                "analysis",
-                "after_profile",
-                "after_topic",
-                "before_balance",
-                "selected",
-                "rendered",
-            )
-        ] == [23, 22, 5, 5, 5, 5, 5, 5, 1, 1]
-        assert sum(x["cached"] for x in records["analysis"]["candidates"]) == 4 * day
-        assert client.complete.await_count == 5 + day
-        assert len(json.loads(path.read_bytes())) == 4
-        output = capsys.readouterr().err
-        assert "private" not in output
-        rss = json.loads(
-            next(s for s in output.splitlines() if s.startswith("HORIZON_RSS "))[12:]
-        )
-        assert rss["raw"] == rss["fallback"] == rss["parsed"] == 23
-        assert rss["age"] == "75"
-        if not day:
-            assert rss["sha256"] == hashlib.sha256(xml).hexdigest()
+    o.ai_client = AsyncMock()
+    o.ai_client.complete.side_effect = complete
+    o.fetch_all_sources = gather
+    o.enrich_items = enrich
+    asyncio.run(o.run(target_date=o.coverage.edition))
+    return {record["stage"]: record for record in stages(o)}
+
+
+def titles(record):
+    return [row["title"] for row in record["candidates"]]
+
+
+def test_daily_log_explains_each_ranking_entry(tmp_path, monkeypatch, capsys):
+    xml = SNAPSHOT.read_bytes()
+    o = pipeline(tmp_path)
+    o.config.digest.max_items = 2
+    o.config.processing.profile_settings["tech-news"].threshold = 5
+    # Entries 2 to 6 of the feed: the first is already published, five are kept.
+    names = [e.title for e in feedparser.parse(xml).entries][1:6]
+    scores = dict(zip(names, (9, 6.5, 8, 7, 1)))
+
+    records = run_daily(o, monkeypatch, xml, scores)
+
+    counts = {stage: record["trending"] for stage, record in records.items()}
+    assert counts == {
+        "rss_before_upper_bound": 23,
+        "within_window": 23,
+        "after_history": 22,
+        "after_cap": 5,
+        "after_url_merge": 5,
+        "analysis": 5,
+        "after_profile": 4,
+        "after_topic": 4,
+        "before_balance": 4,
+        "selected": 2,
+        "rendered": 2,
+    }
+    assert records["after_cap"]["limits"] == {FEED: 5}
+    # Every entry is named with its score, next to the score needed to get in.
+    assert {
+        row["title"]: row["score"] for row in records["analysis"]["candidates"]
+    } == scores
+    assert titles(records["selected"]) == [names[0], names[2]]
+    assert records["selected"]["lowest_score"] == 8
+    assert all("score" not in row for row in records["selected"]["candidates"])
+
+    output = capsys.readouterr().err
+    assert "private" not in output
+    rss = json.loads(
+        next(s for s in output.splitlines() if s.startswith("HORIZON_RSS "))[12:]
+    )
+    assert rss["raw"] == rss["fallback"] == rss["parsed"] == 23
+    assert rss["age"] == "75"
+    assert rss["sha256"] == hashlib.sha256(xml).hexdigest()
+
+
+def test_only_ranking_entries_are_named(tmp_path):
+    o = pipeline(tmp_path)
+    ranked, other = asyncio.run(collect(o, SNAPSHOT.read_bytes()))[:2]
+    other.metadata["feed_name"] = "Another feed"
+    o._audit("within_window", [ranked, other])
+    record = stages(o)[-1]
+    assert record["sources"] == {f"rss/{FEED}": 1, "rss/Another feed": 1}
+    assert titles(record) == [ranked.title]
+
+
+def test_unscored_entry_is_logged_without_a_score(tmp_path):
+    o = pipeline(tmp_path)
+    kept = asyncio.run(collect(o, SNAPSHOT.read_bytes()))[:1]
+    o.ai_client = AsyncMock()
+    o.ai_client.complete.return_value = "invalid"
+    o._audit("analysis", asyncio.run(o.analyze_items(kept)))
+    assert stages(o)[-1]["candidates"] == [{"title": kept[0].title, "score": None}]
+
+
+def test_audit_follows_the_config_and_only_the_daily_run(tmp_path):
+    o = pipeline(tmp_path)
+    feed = next(f for f in o.config.sources.rss if f.name == FEED)
+    items = asyncio.run(collect(o, SNAPSHOT.read_bytes()))[:3]
+    feed.name = "Renamed"
+    for item in items:
+        item.metadata["feed_name"] = "Renamed"
+    o._audit("within_window", items)
+    assert stages(o)[-1]["trending"] == 3
+
+    before = len(stages(o))
+    o.coverage = None
+    o._audit("within_window", items)
+    assert len(stages(o)) == before
 
 
 @pytest.mark.parametrize(
@@ -147,67 +191,4 @@ def test_window_diagnostics(tmp_path, capsys, stamp, stale, late):
     assert stages(o)[0]["at_or_after_cutoff"] == late
     assert (
         json.loads(capsys.readouterr().err.split("HORIZON_RSS ")[1])["stale"] == stale
-    )
-
-
-def test_cache_scope_expiry_and_failures(tmp_path):
-    o = pipeline(tmp_path)
-    item = asyncio.run(collect(o, SNAPSHOT.read_bytes()))[0]
-    path = tmp_path / "cache.json"
-    path.write_bytes(b"broken")
-    ai = o.config.ai
-    cache = AnalysisCache(path, "2026-12-25", ai)
-    assert cache.lookup(item, "policy", "content") is None
-    cache.remember(item, ContentAnalysis(reason="error", summary="error"))
-    assert not cache.entries
-    cache.remember(item, ContentAnalysis(score=0, reason="ok", summary="ok"))
-    cache.save(set())
-    warm = AnalysisCache(path, "2027-01-07", ai)
-    assert warm.lookup(item, "policy", "content").score == 0
-    assert warm.lookup(item, "policy", "edited") is None
-    assert warm.lookup(item, "updated", "content") is None
-    assert not AnalysisCache(path, "2027-01-08", ai).entries
-    assert not AnalysisCache(path, "2026-12-24", ai).entries
-    ai.model = "changed"
-    assert (
-        AnalysisCache(path, "2026-12-26", ai).lookup(item, "policy", "content") is None
-    )
-    item.metadata["merged_sources"] = ["rss", "telegram"]
-    assert warm.lookup(item, "policy", "content") is None
-    item.metadata = {"feed_name": "other"}
-    assert warm.lookup(item, "policy", "content") is None
-
-
-def test_actual_window_no_history_and_failed_response(tmp_path):
-    o = pipeline(tmp_path)
-    items = asyncio.run(collect(o, SNAPSHOT.read_bytes()))
-    assert len(items) == 23
-    kept = o.limit_feed_items(items)
-    assert kept == items[:5]
-    assert len(o.merge_cross_source_duplicates(kept)) == 5
-    o._analysis_cache = AnalysisCache(
-        tmp_path / "cache", o.coverage.edition, o.config.ai
-    )
-    o.ai_client = AsyncMock()
-    o.ai_client.complete.return_value = "invalid"
-    result = asyncio.run(o.analyze_items(kept[:1]))
-    assert o.ai_client.complete.await_count == 2
-    assert result[0].processing.analysis.score is None
-    assert not o._analysis_cache.entries
-
-
-def test_cache_workflow_is_disposable():
-    workflow = Path(".github/workflows/horizon_daily.yml").read_text(encoding="utf-8")
-    assert workflow.index("actions/cache/restore@") < workflow.index(
-        "uv run horizon --target-date"
-    )
-    assert workflow.index("Validate four canonical outputs") < workflow.index(
-        "actions/cache/save@"
-    )
-    assert workflow.count("${{ runner.temp }}/trending-analysis.json") == 3
-    assert (
-        workflow.count(
-            "key: horizon-trending-v1-${{ github.run_id }}-${{ github.run_attempt }}"
-        )
-        == 2
     )

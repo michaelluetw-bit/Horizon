@@ -1098,28 +1098,15 @@ Available tools include `hz_validate_config`, `hz_fetch_items`, `hz_score_items`
 
 See [`src/mcp/README.md`](../src/mcp/README.md) for the full tool reference and [`src/mcp/integration.md`](../src/mcp/integration.md) for client setup.
 
-### Daily GitHub Trending diagnostics and analysis reuse
+### Daily GitHub Trending diagnostics
 
-Read these JSON lines in the daily job log in order.
+The daily job log holds two kinds of JSON lines. They cover every ranking feed, that is every RSS source with `use_feed_date_for_undated`, and change nothing about collection or selection.
 
-- `HORIZON_RSS` records the decoded response SHA-256, selected HTTP cache metadata, feed date, raw entries, entries using the feed date, stale entries, parse failures and parsed items for opted-in ranking feeds. The fallback count includes stale items. A missing feed date is an error. A transport failure can precede this line.
-- `HORIZON_STAGE` reports survivors by source and opaque Trending IDs. Compare the RSS upper bound (exclusive), window, history, cap, URL merge, first-pass scores, profile threshold, topic merge, final eligibility, balancing and per-language saved summaries. A disappearing ID at a merge can still contribute to another primary item. A null score means no valid analysis. Saved summaries are not proof of a merged publication.
-- An empty feed can advance its checkpoint. Compare the response hash and feed date with the publisher snapshot before attributing an empty result to scoring.
+- `HORIZON_RSS` records the feed as it was received: response SHA-256, selected HTTP cache headers, feed date, raw entries, entries dated by the feed (`fallback`, including stale ones), stale entries, rejected entries and parsed items. A missing feed date is an error. A transport failure can precede this line.
+- `HORIZON_STAGE` records what is left after each stage, in order: `rss_before_upper_bound`, `within_window`, `after_history`, `after_cap`, `after_url_merge`, `analysis`, `after_profile`, `after_topic`, `before_balance`, `selected` and one `rendered` line per language. `sources` counts all items by source. `candidates` lists the ranking entries by title, with their score at the `analysis` stage. `selected` adds `lowest_score`, the lowest score among all selected items.
 
-The daily main-branch job restores a disposable Actions cache into runner temporary storage.
-Only single-source GitHub Trending first-pass results with valid scores are reusable.
-The key includes the AI configuration, profile route and exact system and user prompts.
-A new feed timestamp alone does not invalidate a result. Hits expire 14 edition days
-after original analysis, without renewal. Saved entries exclude items rendered in
-any configured language. At most 70 entries are retained. No prompts, credentials,
-raw feeds or publication receipts are stored in this cache. Treat the resulting
-scores, reasons, summaries and tags as visible to repository CI readers.
-A missing, invalid or evicted cache allows fresh analysis. Topic merging and
-enrichment remain independent. Unset `HORIZON_TRENDING_CACHE` to disable reuse.
-The cache never changes collection checkpoints or published-history deduplication.
+To see why a ranking entry was not published, find the last stage that lists it. If that is `before_balance`, compare its `analysis` score with `lowest_score`; category quotas, when configured, also apply there. An entry that disappears at a merge can still contribute to another item. A null score means that the analysis gave no valid result. `rendered` shows a saved summary, not a merged publication.
 
-The offline test fixture retains titles, URLs, order and dates from
-[the Dec 24 feed](https://github.com/mshibanami/GitHubTrendingRSS/blob/834d71f/daily/all.xml)
-(Git blob `904e9bd0f239de407a173827dd162b8c9a163662`).
-Run `uv run --offline pytest tests/test_trending_audit.py` with dependencies installed.
-The same tests accept the full archived XML in place of the compact fixture.
+An empty feed can advance its checkpoint, so compare the response hash and feed date with the publisher snapshot before attributing an empty result to scoring. The titles and scores are visible to anyone who can read the job log.
+
+The offline test fixture retains titles, URLs, order and dates from [the Dec 24 feed](https://github.com/mshibanami/GitHubTrendingRSS/blob/834d71f/daily/all.xml).

@@ -13,7 +13,6 @@ from .classifier import ContentClassifier
 from .prompting.analysis import analysis_system_prompt, analysis_user_prompt
 from .utils import gather_ai_tasks, parse_json_response
 from .errors import AIProviderUnavailableError
-from ..trending import AnalysisCache
 from ..models import ContentAnalysis, ContentItem
 from ..processing.content import render_comments, select_content
 from ..processing.profiles import ProfileRegistry
@@ -33,7 +32,6 @@ class ContentAnalyzer:
         concurrency: int = 1,
         throttle_sec: float = 0.0,
     ):
-        self.cache: AnalysisCache | None = None
         self.client = ai_client
         self.profiles = profiles
         self.classifier = ContentClassifier(ai_client, profiles)
@@ -147,12 +145,6 @@ class ContentAnalyzer:
         # Generate user prompt
         user_prompt = analysis_user_prompt(item, content_section, discussion_section)
 
-        if self.cache is not None and item.processing:
-            cached = self.cache.lookup(item, analysis_system_prompt(profile), user_prompt)
-            if cached is not None:
-                item.processing.analysis = cached
-                return
-
         # Get AI completion
         response = await self.client.complete(
             system=analysis_system_prompt(profile),
@@ -188,8 +180,6 @@ class ContentAnalyzer:
 
         if item.processing:
             item.processing.analysis = result
-            if self.cache is not None:
-                self.cache.remember(item, result)
 
     @classmethod
     def _validate_analysis_response(
