@@ -159,6 +159,33 @@ class HorizonOrchestrator:
 
     coverage: CollectionCoverage | None = None
 
+    def _ranking_feeds(self) -> set[str]:
+        """Names of the ranking feeds, whose entries are traced one by one."""
+        return {feed.name for feed in self.config.sources.rss if feed.use_feed_date_for_undated}
+
+    def _audit(self, stage: str, items: List[ContentItem], **detail) -> None:
+        """Log what is left after a stage of the daily run as one JSON line."""
+        if self.coverage is None:
+            return
+        ranking_feeds = self._ranking_feeds()
+        counts: Dict[str, int] = defaultdict(int)
+        candidates = []
+        for item in items:
+            source = item.source_type.value
+            if item.source_type == SourceType.RSS:
+                feed = item.metadata.get("feed_name")
+                source += f"/{feed}"
+                if feed in ranking_feeds:
+                    row: Dict[str, object] = {"title": item.title}
+                    if stage == "analysis":
+                        analysis = item.processing.analysis if item.processing else None
+                        row["score"] = analysis.score if analysis else None
+                    candidates.append(row)
+            counts[source] += 1
+        event = {"edition": self.coverage.edition, "stage": stage, "sources": counts,
+                 "trending": len(candidates), "candidates": candidates, **detail}
+        self.console.print("HORIZON_STAGE " + json.dumps(event), markup=False, soft_wrap=True)
+
     icons = get_icons()
 
     def __init__(
@@ -258,6 +285,7 @@ class HorizonOrchestrator:
 
             # 2. Fetch content from all sources
             all_items = await self.fetch_all_sources(since)
+            self._audit("within_window", all_items)
             self.console.print(
                 f"{self.icons['fetched']} Fetched {len(all_items)} items from all sources\n"
             )
@@ -269,6 +297,7 @@ class HorizonOrchestrator:
                     if not self._coverage_keys(item) & self.coverage.recent.keys()
                 ]
                 self._report_collection_coverage(bounded_count, len(all_items))
+                self._audit("after_history", all_items, removed=bounded_count - len(all_items))
             if self.last_fetch_report and self.last_fetch_report.all_failed:
                 raise RuntimeError(self.last_fetch_report.failure_message())
             if self.coverage is None and not all_items:
@@ -278,9 +307,14 @@ class HorizonOrchestrator:
             # After the cross-edition dedupe, so already published entries at the top
             # of a ranking do not use up the places of new ones.
             all_items = self.limit_feed_items(all_items)
+            self._audit("after_cap", all_items, limits={
+                feed.name: feed.max_items_per_run
+                for feed in self.config.sources.rss if feed.use_feed_date_for_undated
+            })
 
             # 3. Merge cross-source duplicates by URL or GitHub event identity
             merged_items = self.merge_cross_source_duplicates(all_items)
+            self._audit("after_url_merge", merged_items)
             if len(merged_items) < len(all_items):
                 self.console.print(
                     f"{self.icons['merge']} Merged "
@@ -294,11 +328,15 @@ class HorizonOrchestrator:
                 f"{self.icons['ai']} Analyzed {len(analyzed_items)} items with AI\n"
             )
 
+            self._audit("analysis", analyzed_items)
             # 5. Filter, deduplicate, and balance the digest
             filtering_result = await self.select_digest_items(
                 analyzed_items,
             )
             important_items = filtering_result.items
+            self._audit("selected", important_items, lowest_score=min(
+                (filtering.score_of(item) for item in important_items), default=None
+            ))
 
             # Show per-sub-source selection breakdown
             selected_counts: Dict[str, int] = defaultdict(int)
@@ -346,6 +384,8 @@ class HorizonOrchestrator:
                 self.console.print(
                     f"{self.icons['save']} Saved {lang.upper()} summary to: {summary_path}\n"
                 )
+
+                self._audit("rendered", language_items, language=lang)
 
                 # Copy to docs/ for GitHub Pages
                 try:
@@ -632,6 +672,13 @@ class HorizonOrchestrator:
             # A snapshot has no upstream publication times. Keep its observed
             # timestamps and use the regular cross-edition dedupe downstream.
             if not snapshot:
+                ranking_feeds = self._ranking_feeds()
+                if ranking_feeds.intersection(rss_feeds or []):
+                    self._audit("rss_before_upper_bound", items, until=self.coverage.until.isoformat(),
+                                at_or_after_cutoff=sum(
+                                    item.metadata.get("feed_name") in ranking_feeds
+                                    and not in_window(item) for item in items
+                                ))
                 items = [item for item in items if in_window(item)]
             if rss_feeds is None:
                 self.coverage.observe(name, "empty" if result.status == "success" and not items else result.status)
@@ -795,6 +842,7 @@ class HorizonOrchestrator:
     ) -> FilteringPipelineResult:
         """Apply score thresholding, optional topic dedup, and digest balancing."""
         threshold_items = self._eligible_items(items, threshold)
+        self._audit("after_profile", threshold_items)
 
         if log:
             self.console.print(
@@ -822,6 +870,7 @@ class HorizonOrchestrator:
                 else:
                     deduped_items.extend(profile_items)
             deduped_items.sort(key=filtering.score_of, reverse=True)
+        self._audit("after_topic", deduped_items)
         topic_dedup_removed = len(threshold_items) - len(deduped_items)
 
         if log and topic_dedup_removed:
@@ -864,6 +913,7 @@ class HorizonOrchestrator:
 
         # Targeted re-analysis can lower a score, so reapply profile filters.
         eligible = self._eligible_items(candidates, threshold)
+        self._audit("before_balance", eligible)
         balanced = self.apply_balanced_digest(eligible, log=log)
         return FilteringPipelineResult(
             items=balanced.items,
