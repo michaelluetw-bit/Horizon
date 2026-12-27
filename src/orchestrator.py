@@ -171,17 +171,13 @@ class HorizonOrchestrator:
         counts: Dict[str, int] = defaultdict(int)
         candidates = []
         for item in items:
-            source = item.source_type.value
-            if item.source_type == SourceType.RSS:
-                feed = item.metadata.get("feed_name")
-                source += f"/{feed}"
-                if feed in ranking_feeds:
-                    row: Dict[str, object] = {"title": item.title}
-                    if stage == "analysis":
-                        analysis = item.processing.analysis if item.processing else None
-                        row["score"] = analysis.score if analysis else None
-                    candidates.append(row)
-            counts[source] += 1
+            if item.source_type == SourceType.RSS and item.metadata.get("feed_name") in ranking_feeds:
+                row: Dict[str, object] = {"title": item.title}
+                if stage == "analysis":
+                    analysis = item.processing.analysis if item.processing else None
+                    row["score"] = analysis.score if analysis else None
+                candidates.append(row)
+            counts[filtering.source_of(item)] += 1
         event = {"edition": self.coverage.edition, "stage": stage, "sources": counts,
                  "trending": len(candidates), "candidates": candidates, **detail}
         self.console.print("HORIZON_STAGE " + json.dumps(event), markup=False, soft_wrap=True)

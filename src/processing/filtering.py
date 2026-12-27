@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from ..models import ContentItem, DigestConfig
+from ..models import ContentItem, DigestConfig, SourceType
 
 
 @dataclass
@@ -23,13 +23,25 @@ def score_of(item: ContentItem, missing: float = -1) -> float:
     return analysis.score if analysis and analysis.score is not None else missing
 
 
+def source_of(item: ContentItem) -> str:
+    """Name the configured source of an item; each RSS feed is its own source."""
+    source = item.source_type.value
+    if item.source_type == SourceType.RSS:
+        source += f"/{item.metadata.get('feed_name')}"
+    return source
+
+
 def apply_balanced_digest(
     items: list[ContentItem],
     digest: DigestConfig,
     *,
     warn: Callable[[str], None] | None = None,
 ) -> BalancedDigestResult:
-    """Select in stable score order, respecting group quotas and the overall cap."""
+    """Select by score, respecting group quotas and the overall cap.
+
+    Equal scores go to the source with the fewest selected items so far, then to
+    input order. Input order alone would always favor the source fetched first.
+    """
     groups = digest.category_groups
     if not groups and digest.max_items is None and digest.default_group_limit is None:
         return BalancedDigestResult(items=items)
@@ -54,8 +66,17 @@ def apply_balanced_digest(
     }
     group_limits.setdefault(digest.default_group, digest.default_group_limit)
     group_counts: dict[str, int] = {}
+    source_counts: dict[str, int] = {}
     selected: list[ContentItem] = []
-    for item in sorted(items, key=score_of, reverse=True):
+
+    def rank(item: ContentItem) -> tuple[float, int]:
+        return -score_of(item), source_counts.get(source_of(item), 0)
+
+    remaining = list(items)
+    while remaining and len(selected) != digest.max_items:
+        # Ranked again for every place, because each selection changes the counts.
+        position = min(range(len(remaining)), key=lambda index: rank(remaining[index]))
+        item = remaining.pop(position)
         if digest.group_by == "profile":
             category = item.processing.classification.profile if item.processing else None
         else:
@@ -72,8 +93,8 @@ def apply_balanced_digest(
 
         selected.append(item)
         group_counts[key] = count + 1
-        if len(selected) == digest.max_items:
-            break
+        source = source_of(item)
+        source_counts[source] = source_counts.get(source, 0) + 1
 
     return BalancedDigestResult(
         items=selected,

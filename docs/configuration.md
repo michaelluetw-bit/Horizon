@@ -691,6 +691,11 @@ digest limits:
 - `default_group_limit`: Optional positive limit for unmatched items. If omitted,
   unmatched items are unlimited except for `max_items`.
 
+Higher scores are always selected first. When scores are equal, the place goes to
+the source with the fewest items selected so far, and then to fetch order. Each RSS
+feed counts as its own source; every other type (all of Hacker News, all of
+Telegram) counts as one.
+
 Balanced digest filtering runs after configured profile filtering and topic
 deduplication, but before enrichment. This reduces enrichment calls to only the
 items that can appear in the final digest.
