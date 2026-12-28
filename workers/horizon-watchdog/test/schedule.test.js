@@ -4,6 +4,7 @@ import { validateScheduledInvocation } from "../src/contracts.js";
 
 describe("validateScheduledInvocation", () => {
   it.each([
+    ["04:30", "30 20 * * *", "2026-07-13T20:30:00.000Z"],
     ["07:00", "0 23 * * *", "2026-07-13T23:00:00.000Z"],
     ["08:30", "30 0 * * *", "2026-07-14T00:30:00.000Z"],
   ])("rejects the former %s Taipei fallback schedule", (_time, controllerCron, timestamp) => {
@@ -16,7 +17,7 @@ describe("validateScheduledInvocation", () => {
   });
 
   it.each([
-    ["04:30 Taipei primary", "30 20 * * *", "2026-07-13T20:30:00.000Z"],
+    ["05:00 Taipei primary", "0 21 * * *", "2026-07-13T21:00:00.000Z"],
     ["12:00 Taipei retry", "0 4 * * *", "2026-07-14T04:00:00.000Z"],
   ])(
     "uses Cloudflare scheduledTime to derive the Taipei target date for %s",
@@ -40,8 +41,8 @@ describe("validateScheduledInvocation", () => {
   );
 
   it.each([
-    ["04:30 cron fired at noon", "30 20 * * *", "2026-07-14T04:00:00.000Z"],
-    ["12:00 cron fired at 04:30", "0 4 * * *", "2026-07-13T20:30:00.000Z"],
+    ["05:00 cron fired at noon", "0 21 * * *", "2026-07-14T04:00:00.000Z"],
+    ["12:00 cron fired at 05:00", "0 4 * * *", "2026-07-13T21:00:00.000Z"],
   ])("rejects cross-window mismatch (%s)", (_label, controllerCron, timestamp) => {
     const scheduledTime = Date.parse(timestamp);
 

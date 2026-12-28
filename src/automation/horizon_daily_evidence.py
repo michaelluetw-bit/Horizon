@@ -19,7 +19,7 @@ HORIZON_WORKFLOW_REF = (
     "michaelluetw-bit/Horizon/.github/workflows/horizon_daily.yml@refs/heads/main"
 )
 PRIMARY_CRON = "17 20 * * *"
-WATCHDOG_PRIMARY_CRON = "30 20 * * *"
+WATCHDOG_PRIMARY_CRON = "0 21 * * *"
 WATCHDOG_RETRY_CRON = "0 4 * * *"
 WATCHDOG_CRON = WATCHDOG_PRIMARY_CRON
 WATCHDOG_CRONS = (WATCHDOG_PRIMARY_CRON, WATCHDOG_RETRY_CRON)

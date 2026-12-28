@@ -1,4 +1,4 @@
-export const WATCHDOG_PRIMARY_CRON = "30 20 * * *";
+export const WATCHDOG_PRIMARY_CRON = "0 21 * * *";
 export const WATCHDOG_RETRY_CRON = "0 4 * * *";
 export const WATCHDOG_CRON = WATCHDOG_PRIMARY_CRON;
 export const WATCHDOG_CRONS = Object.freeze([
@@ -6,7 +6,7 @@ export const WATCHDOG_CRONS = Object.freeze([
   WATCHDOG_RETRY_CRON,
 ]);
 export const WATCHDOG_SCHEDULE_WINDOWS = Object.freeze({
-  [WATCHDOG_PRIMARY_CRON]: "04:30:00+08:00",
+  [WATCHDOG_PRIMARY_CRON]: "05:00:00+08:00",
   [WATCHDOG_RETRY_CRON]: "12:00:00+08:00",
 });
 export const MAX_INVOCATION_LAG_MS = 300_000;
