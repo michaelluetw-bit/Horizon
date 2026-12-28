@@ -265,7 +265,7 @@ describe("evaluateScheduledInvocation", () => {
       idFromName: vi.fn(() => "day-object"),
       get: vi.fn(() => ({ fetch: dayGateFetch })),
     };
-    const morningScheduledTime = Date.parse("2026-07-13T20:30:00.000Z");
+    const morningScheduledTime = Date.parse("2026-07-13T21:00:00.000Z");
     const fetchImpl = vi
       .fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 }))
@@ -276,7 +276,7 @@ describe("evaluateScheduledInvocation", () => {
 
     await expect(
       evaluateScheduledInvocation({
-        controller: { cron: "30 20 * * *", scheduledTime: morningScheduledTime },
+        controller: { cron: "0 21 * * *", scheduledTime: morningScheduledTime },
         env: {
           HANDOFF_REGISTRY: registry,
           FALLBACK_DAY_GATE: dayGate,
@@ -290,8 +290,8 @@ describe("evaluateScheduledInvocation", () => {
       decision: "DISPATCH_FAILED",
       http_status: 422,
       error_message: "Workflow cannot be dispatched right now",
-      configured_watchdog_schedule_expression: "30 20 * * *",
-      trigger_schedule_expression: "30 20 * * *",
+      configured_watchdog_schedule_expression: "0 21 * * *",
+      trigger_schedule_expression: "0 21 * * *",
       target_date: "2026-07-14",
     });
     expect(dayGateFetch).toHaveBeenCalledTimes(2);

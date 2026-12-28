@@ -139,7 +139,7 @@ def test_watchdog_evidence_rejects_receipt_context_mismatch_before_pr_creation(t
         )
 
 
-@pytest.mark.parametrize("controller_cron", ["30 20 * * *", "0 4 * * *"])
+@pytest.mark.parametrize("controller_cron", ["0 21 * * *", "0 4 * * *"])
 def test_watchdog_evidence_accepts_both_approved_watchdog_crons(
     tmp_path: Path, controller_cron: str
 ) -> None:

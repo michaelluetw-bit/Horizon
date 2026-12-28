@@ -157,21 +157,21 @@ describe("Cloudflare provenance assertion", () => {
     ).resolves.toEqual({ accepted: false, reason: "ASSERTION_SCHEDULE_TIME_INVALID" });
   });
 
-  it("signs and verifies an assertion for the 04:30 Taipei primary watchdog cron", async () => {
+  it("signs and verifies an assertion for the 05:00 Taipei primary watchdog cron", async () => {
     const { privateKeyJwk, publicKeyJwk } = await signingKeys();
-    const morningScheduledTime = Date.parse("2026-07-13T20:30:00.000Z");
-    const morningIssuedAt = Date.parse("2026-07-13T20:30:30.000Z");
+    const morningScheduledTime = Date.parse("2026-07-13T21:00:00.000Z");
+    const morningIssuedAt = Date.parse("2026-07-13T21:00:30.000Z");
 
     const assertion = await createAssertion({
       privateKeyJwk,
-      controllerCron: "30 20 * * *",
+      controllerCron: "0 21 * * *",
       scheduledTime: morningScheduledTime,
       issuedAtMs: morningIssuedAt,
       jti: "H".repeat(43),
     });
 
     expect(assertion.payload).toMatchObject({
-      controller_cron: "30 20 * * *",
+      controller_cron: "0 21 * * *",
       controller_scheduled_time: morningScheduledTime,
       target_date: "2026-07-14",
     });
@@ -189,7 +189,7 @@ describe("Cloudflare provenance assertion", () => {
     const { privateKeyJwk, publicKeyJwk } = await signingKeys();
     const assertion = await createAssertion({
       privateKeyJwk,
-      controllerCron: "30 20 * * *",
+      controllerCron: "0 21 * * *",
       scheduledTime: SCHEDULED_TIME,
       issuedAtMs: ISSUED_AT,
       jti: "I".repeat(43),

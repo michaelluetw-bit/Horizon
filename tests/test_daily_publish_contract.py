@@ -362,7 +362,8 @@ def test_daily_workflow_has_no_github_actions_schedule() -> None:
 def test_watchdog_has_only_the_production_fallback_schedule() -> None:
     config = (ROOT / "workers/horizon-watchdog/wrangler.jsonc").read_text(encoding="utf-8")
 
-    assert '"crons": ["30 20 * * *", "0 4 * * *"]' in config
+    assert '"crons": ["0 21 * * *", "0 4 * * *"]' in config
+    assert '"30 20 * * *"' not in config
     assert '"0 22 * * *"' not in config
 
 
